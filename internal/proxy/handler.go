@@ -37,6 +37,10 @@ type Route struct {
 	// StrictPaths are full paths, prefix included, limited by the strict limiter instead of the
 	// general one, for endpoints attackers hammer such as password sign-in.
 	StrictPaths []string
+	// KeylessReadPrefixes are full paths, prefix included, under which GET and HEAD requests
+	// need no API key, for links and <img> tags that cannot send headers. Such reads always
+	// run as anon.
+	KeylessReadPrefixes []string
 }
 
 // RateLimiter decides whether a client may send one more request.
@@ -116,23 +120,30 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if presentedKey == "" && route.AcceptsAPIKeyInQuery {
 		presentedKey = request.URL.Query().Get("apikey")
 	}
-	role, valid := handler.dependencies.APIKeys.Identify(presentedKey)
-	if !valid {
-		writeError(writer, http.StatusUnauthorized, "invalid_api_key", "missing or invalid apikey")
-		return
-	}
-	callerRole, callerUserID := role, ""
-
-	// Clients that are not signed in send their API key as bearer token; only other values
-	// are user tokens to verify.
-	if bearer, present := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); present && bearer != presentedKey {
-		claims, err := handler.dependencies.AccessTokens.Verify(bearer)
-		if err != nil {
-			writer.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			writeError(writer, http.StatusUnauthorized, "invalid_token", "invalid or expired access token")
+	var callerRole, callerUserID string
+	if presentedKey == "" && route.allowsKeylessRead(request.Method, cleanPath) {
+		// No token is checked or forwarded: the read runs as anon whatever the request carries.
+		callerRole = apikey.RoleAnon
+		request.Header.Del("Authorization")
+	} else {
+		role, valid := handler.dependencies.APIKeys.Identify(presentedKey)
+		if !valid {
+			writeError(writer, http.StatusUnauthorized, "invalid_api_key", "missing or invalid apikey")
 			return
 		}
-		callerRole, callerUserID = accesstoken.Role, claims.Subject
+		callerRole = role
+
+		// Clients that are not signed in send their API key as bearer token; only other values
+		// are user tokens to verify.
+		if bearer, present := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); present && bearer != presentedKey {
+			claims, err := handler.dependencies.AccessTokens.Verify(bearer)
+			if err != nil {
+				writer.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				writeError(writer, http.StatusUnauthorized, "invalid_token", "invalid or expired access token")
+				return
+			}
+			callerRole, callerUserID = accesstoken.Role, claims.Subject
+		}
 	}
 
 	// Drop every identity header the client sent before setting the verified ones.
@@ -163,6 +174,18 @@ func (handler *Handler) match(cleanPath string) (compiledRoute, bool) {
 func (route compiledRoute) isStrict(cleanPath string) bool {
 	for _, strictPath := range route.StrictPaths {
 		if cleanPath == strictPath {
+			return true
+		}
+	}
+	return false
+}
+
+func (route compiledRoute) allowsKeylessRead(method, cleanPath string) bool {
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	for _, prefix := range route.KeylessReadPrefixes {
+		if strings.HasPrefix(cleanPath, prefix+"/") {
 			return true
 		}
 	}

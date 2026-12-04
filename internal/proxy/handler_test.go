@@ -79,6 +79,7 @@ func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.
 			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), StrictPaths: []string{"/auth/v1/token"}},
 			{Prefix: "/rest/v1", Upstream: upstream("rest:8002")},
 			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), AcceptsAPIKeyInQuery: true},
+			{Prefix: "/storage/v1", Upstream: upstream("storage:8004"), KeylessReadPrefixes: []string{"/storage/v1/public"}},
 		},
 		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
 		AccessTokens:  accesstoken.NewVerifier([]byte(jwtSecret), jwtIssuer, clock),
@@ -311,4 +312,57 @@ func TestAnswersPreflightRequestsWithoutAnAPIKey(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
 	assert.Equal(t, "https://app.example.com", recorder.Header().Get("Access-Control-Allow-Origin"))
 	assert.Zero(t, transport.count())
+}
+
+func TestPublicFilesCanBeReadWithoutAnAPIKey(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+	}{
+		{name: "get", method: http.MethodGet},
+		{name: "head", method: http.MethodHead},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+			request := newRequest(t, test.method, "/storage/v1/public/logos/logo.png", map[string]string{
+				"Authorization":  "Bearer not-checked-here",
+				"X-Baseveo-Role": "service_role",
+			})
+
+			recorder := serve(newGateway(transport), request)
+
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			forwarded := transport.last(t)
+			assert.Equal(t, "/public/logos/logo.png", forwarded.URL.Path)
+			assert.Equal(t, "anon", forwarded.Header.Get(proxy.RoleHeader))
+			assert.Empty(t, forwarded.Header.Get("Authorization"))
+		})
+	}
+}
+
+func TestKeylessAccessStopsAtPublicReads(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		target string
+	}{
+		{name: "upload to a public path", method: http.MethodPost, target: "/storage/v1/public/logos/logo.png"},
+		{name: "delete on a public path", method: http.MethodDelete, target: "/storage/v1/public/logos/logo.png"},
+		{name: "private object", method: http.MethodGet, target: "/storage/v1/object/avatars/me.png"},
+		{name: "escaping the public path", method: http.MethodGet, target: "/storage/v1/public/../object/avatars/me.png"},
+		{name: "public path lookalike", method: http.MethodGet, target: "/storage/v1/publicity/x.png"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+
+			recorder := serve(newGateway(transport), newRequest(t, test.method, test.target, nil))
+
+			assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+			assert.Zero(t, transport.count())
+		})
+	}
 }
