@@ -1,16 +1,50 @@
 # baseveo-gateway
 
-Point d'entrée HTTP unique : routage vers les services, vérification des clés API et des JWT, limitation de débit.
+Seul point d'entrée public d'un projet Baseveo : routage vers les services, vérification des clés API et des jetons utilisateur, limitation de débit, CORS.
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de conception : `baseveo-docs/decisions/0003-gateway.md`.
+
+## Routes
+
+| Préfixe public | Service | Particularité |
+| --- | --- | --- |
+| `/auth/v1` | auth | `/auth/v1/token` et `/auth/v1/signup` ont une limite de débit stricte |
+| `/rest/v1` | rest | |
+| `/realtime/v1` | realtime | accepte aussi la clé en paramètre `?apikey=`, les navigateurs ne pouvant pas poser d'en-tête sur une WebSocket |
+| `/storage/v1` | storage | |
+
+Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en `/token`. `GET /healthz` répond sans clé.
+
+## Ce que fait chaque requête
+
+1. **CORS** : les preflights sont traités directement, sans clé.
+2. **Routage** : le chemin est normalisé (`.` et `..`), puis associé à un préfixe ; sinon 404 `not_found`.
+3. **Limitation de débit** par adresse IP (token bucket) ; au-delà, 429 `rate_limited` avec `Retry-After`.
+4. **Clé API** dans l'en-tête `apikey` : clé `anon` (clients publics) ou `service_role` (serveurs de confiance) ; sinon 401 `invalid_api_key`.
+5. **Jeton utilisateur** : un `Authorization: Bearer` différent de la clé API est vérifié comme JWT de baseveo-auth ; invalide, 401 `invalid_token`.
+6. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`. Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Service injoignable : 502 `upstream_unavailable`.
+
+## Configuration
+
+| Variable | Défaut | Rôle |
+| --- | --- | --- |
+| `JWT_SECRET` | obligatoire, 32 octets minimum | Même valeur que dans baseveo-auth |
+| `ANON_KEY` | obligatoire, 32 octets minimum | Clé publique, distribuée aux applications clientes |
+| `SERVICE_ROLE_KEY` | obligatoire, 32 octets minimum, différente de `ANON_KEY` | Clé secrète, réservée aux serveurs |
+| `JWT_ISSUER` | `baseveo-auth` | Claim `iss` attendu |
+| `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004` | Adresses internes des services |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Requêtes par minute et par IP |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Idem, sur la connexion et l'inscription |
+| `CORS_ALLOWED_ORIGINS` | aucune | Origines autorisées, séparées par des virgules ; `*` pour toutes |
+| `PORT` | `8000` | Port d'écoute |
+
+Générer une clé : `openssl rand -base64 48`.
 
 ## Lancer
 
 ```bash
-make build && ./bin/gateway
+make build && JWT_SECRET=... ANON_KEY=... SERVICE_ROLE_KEY=... ./bin/gateway
 ```
-
-Écoute sur le port 8000 par défaut (variable `PORT` pour le changer). Sonde de vie : `GET /healthz`.
 
 ## Vérifier
 
@@ -18,4 +52,10 @@ make build && ./bin/gateway
 make check
 ```
 
-Lance golangci-lint, les tests (avec le détecteur de race) puis la compilation.
+Lance golangci-lint, les tests (avec le détecteur de race) puis la compilation. Les tests du proxy remplacent les services par un faux transport HTTP : aucun réseau.
+
+## Limites connues
+
+- La limite de débit est comptée par adresse TCP du client. Derrière un load balancer, tous les clients partagent son adresse ; il faudra lire `X-Forwarded-For` depuis une liste de proxys de confiance.
+- Les compteurs vivent en mémoire : avec plusieurs instances du gateway, chacune applique sa propre limite.
+- Le passage des WebSockets vers realtime n'est pas encore testé, faute de service realtime.

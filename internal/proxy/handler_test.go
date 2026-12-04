@@ -1,0 +1,314 @@
+package proxy_test
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/baseveo/baseveo-gateway/internal/accesstoken"
+	"github.com/baseveo/baseveo-gateway/internal/apikey"
+	"github.com/baseveo/baseveo-gateway/internal/cors"
+	"github.com/baseveo/baseveo-gateway/internal/proxy"
+	"github.com/baseveo/baseveo-gateway/internal/ratelimit"
+)
+
+const (
+	anonKey        = "anon-key-anon-key-anon-key-anon-key-0001"
+	serviceRoleKey = "service-key-service-key-service-key-0001"
+	jwtSecret      = "test-secret-of-at-least-thirty-two-bytes"
+	jwtIssuer      = "baseveo-auth"
+	strictLimit    = 3
+)
+
+var now = time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)
+
+// recordingTransport stands in for the services: it records what the gateway forwards.
+type recordingTransport struct {
+	mutex    sync.Mutex
+	requests []*http.Request
+	failure  error
+}
+
+func (transport *recordingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.mutex.Lock()
+	defer transport.mutex.Unlock()
+	if transport.failure != nil {
+		return nil, transport.failure
+	}
+	transport.requests = append(transport.requests, request)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"upstream":"` + request.URL.Host + `"}`)),
+		Request:    request,
+	}, nil
+}
+
+func (transport *recordingTransport) last(t *testing.T) *http.Request {
+	t.Helper()
+	transport.mutex.Lock()
+	defer transport.mutex.Unlock()
+	require.NotEmpty(t, transport.requests, "nothing was forwarded")
+	return transport.requests[len(transport.requests)-1]
+}
+
+func (transport *recordingTransport) count() int {
+	transport.mutex.Lock()
+	defer transport.mutex.Unlock()
+	return len(transport.requests)
+}
+
+func upstream(host string) *url.URL {
+	return &url.URL{Scheme: "http", Host: host}
+}
+
+func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.Handler {
+	clock := func() time.Time { return now }
+	return proxy.New(proxy.Dependencies{
+		Routes: []proxy.Route{
+			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), StrictPaths: []string{"/auth/v1/token"}},
+			{Prefix: "/rest/v1", Upstream: upstream("rest:8002")},
+			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), AcceptsAPIKeyInQuery: true},
+		},
+		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
+		AccessTokens:  accesstoken.NewVerifier([]byte(jwtSecret), jwtIssuer, clock),
+		Limiter:       ratelimit.New(1000, clock),
+		StrictLimiter: ratelimit.New(strictLimit, clock),
+		CORS:          cors.NewPolicy(allowedOrigins),
+		Transport:     transport,
+	})
+}
+
+func newRequest(t *testing.T, method, target string, headers map[string]string) *http.Request {
+	t.Helper()
+	request := httptest.NewRequestWithContext(t.Context(), method, target, nil)
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	return request
+}
+
+func serve(gateway *proxy.Handler, request *http.Request) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	gateway.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func userToken(t *testing.T, secret string, expiresAt time.Time) string {
+	t.Helper()
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "user-1", "session_id": "session-1", "role": "authenticated",
+		"iss": jwtIssuer, "aud": accesstoken.Audience, "exp": expiresAt.Unix(),
+	}).SignedString([]byte(secret))
+	require.NoError(t, err)
+	return token
+}
+
+func TestRoutesEachPrefixToItsServiceWithoutThePrefix(t *testing.T) {
+	tests := []struct {
+		name         string
+		target       string
+		expectedHost string
+		expectedURI  string
+	}{
+		{name: "auth", target: "/auth/v1/token?grant_type=password", expectedHost: "auth:8001", expectedURI: "/token?grant_type=password"},
+		{name: "rest", target: "/rest/v1/todos?select=id", expectedHost: "rest:8002", expectedURI: "/todos?select=id"},
+		{name: "prefix alone", target: "/rest/v1", expectedHost: "rest:8002", expectedURI: "/"},
+		{name: "dot segments", target: "/rest/v1/./todos", expectedHost: "rest:8002", expectedURI: "/todos"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+			request := newRequest(t, http.MethodGet, test.target, map[string]string{"Apikey": anonKey})
+
+			recorder := serve(newGateway(transport), request)
+
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			forwarded := transport.last(t)
+			assert.Equal(t, test.expectedHost, forwarded.URL.Host)
+			assert.Equal(t, test.expectedURI, forwarded.URL.RequestURI())
+		})
+	}
+}
+
+func TestRejectsUnknownPaths(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+	}{
+		{name: "no service", target: "/admin/v1/users"},
+		{name: "prefix lookalike", target: "/rest/v10/todos"},
+		{name: "escaping a route", target: "/rest/v1/../../admin"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+			request := newRequest(t, http.MethodGet, test.target, map[string]string{"Apikey": anonKey})
+
+			recorder := serve(newGateway(transport), request)
+
+			assert.Equal(t, http.StatusNotFound, recorder.Code)
+			assert.Zero(t, transport.count())
+		})
+	}
+}
+
+func TestRejectsMissingOrUnknownAPIKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		target  string
+		headers map[string]string
+	}{
+		{name: "no key", target: "/rest/v1/todos", headers: map[string]string{}},
+		{name: "unknown key", target: "/rest/v1/todos", headers: map[string]string{"Apikey": "guess"}},
+		{name: "key in query on a header-only route", target: "/rest/v1/todos?apikey=" + anonKey, headers: map[string]string{}},
+		{name: "key only as bearer", target: "/rest/v1/todos", headers: map[string]string{"Authorization": "Bearer " + anonKey}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+
+			recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, test.target, test.headers))
+
+			assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), "invalid_api_key")
+			assert.Zero(t, transport.count())
+		})
+	}
+}
+
+func TestTellsServicesWhoTheCallerIs(t *testing.T) {
+	tests := []struct {
+		name           string
+		headers        func(t *testing.T) map[string]string
+		expectedRole   string
+		expectedUserID string
+	}{
+		{
+			name: "anonymous client",
+			headers: func(*testing.T) map[string]string {
+				return map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + anonKey}
+			},
+			expectedRole: "anon",
+		},
+		{
+			name:         "trusted server",
+			headers:      func(*testing.T) map[string]string { return map[string]string{"Apikey": serviceRoleKey} },
+			expectedRole: "service_role",
+		},
+		{
+			name: "signed-in user",
+			headers: func(t *testing.T) map[string]string {
+				return map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + userToken(t, jwtSecret, now.Add(time.Hour))}
+			},
+			expectedRole:   "authenticated",
+			expectedUserID: "user-1",
+		},
+		{
+			name: "client forging identity headers",
+			headers: func(*testing.T) map[string]string {
+				return map[string]string{"Apikey": anonKey, proxy.RoleHeader: "service_role", proxy.UserIDHeader: "admin"}
+			},
+			expectedRole: "anon",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+
+			serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", test.headers(t)))
+
+			forwarded := transport.last(t)
+			assert.Equal(t, test.expectedRole, forwarded.Header.Get(proxy.RoleHeader))
+			assert.Equal(t, test.expectedUserID, forwarded.Header.Get(proxy.UserIDHeader))
+			assert.Empty(t, forwarded.Header.Get("Apikey"))
+		})
+	}
+}
+
+func TestRejectsInvalidUserTokens(t *testing.T) {
+	tests := []struct {
+		name  string
+		token func(t *testing.T) string
+	}{
+		{name: "expired", token: func(t *testing.T) string { return userToken(t, jwtSecret, now.Add(-time.Second)) }},
+		{name: "signed with another secret", token: func(t *testing.T) string {
+			return userToken(t, "another-secret-of-at-least-32-bytes!", now.Add(time.Hour))
+		}},
+		{name: "not a JWT", token: func(*testing.T) string { return "garbage" }},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+			headers := map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + test.token(t)}
+
+			recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", headers))
+
+			assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+			assert.Equal(t, `Bearer error="invalid_token"`, recorder.Header().Get("WWW-Authenticate"))
+			assert.Zero(t, transport.count())
+		})
+	}
+}
+
+func TestRealtimeAcceptsTheAPIKeyInTheQueryAndDoesNotForwardIt(t *testing.T) {
+	transport := &recordingTransport{}
+	request := newRequest(t, http.MethodGet, "/realtime/v1/websocket?apikey="+anonKey+"&vsn=1", map[string]string{})
+
+	recorder := serve(newGateway(transport), request)
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, "/websocket?vsn=1", transport.last(t).URL.RequestURI())
+}
+
+func TestStrictPathsAreLimitedSooner(t *testing.T) {
+	transport := &recordingTransport{}
+	gateway := newGateway(transport)
+	for range strictLimit {
+		serve(gateway, newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey}))
+	}
+
+	limited := serve(gateway, newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey}))
+	dodging := serve(gateway, newRequest(t, http.MethodPost, "/auth/v1/./token", map[string]string{"Apikey": anonKey}))
+	otherPath := serve(gateway, newRequest(t, http.MethodGet, "/auth/v1/user", map[string]string{"Apikey": anonKey}))
+
+	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+	assert.Equal(t, "20", limited.Header().Get("Retry-After"))
+	assert.Equal(t, http.StatusTooManyRequests, dodging.Code)
+	assert.Equal(t, http.StatusOK, otherPath.Code)
+}
+
+func TestReportsAnUnavailableServiceAsBadGateway(t *testing.T) {
+	transport := &recordingTransport{failure: errors.New("connection refused")}
+
+	recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey}))
+
+	assert.Equal(t, http.StatusBadGateway, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "upstream_unavailable")
+}
+
+func TestAnswersPreflightRequestsWithoutAnAPIKey(t *testing.T) {
+	transport := &recordingTransport{}
+	headers := map[string]string{"Origin": "https://app.example.com", "Access-Control-Request-Method": "POST"}
+
+	recorder := serve(newGateway(transport, "https://app.example.com"), newRequest(t, http.MethodOptions, "/rest/v1/todos", headers))
+
+	assert.Equal(t, http.StatusNoContent, recorder.Code)
+	assert.Equal(t, "https://app.example.com", recorder.Header().Get("Access-Control-Allow-Origin"))
+	assert.Zero(t, transport.count())
+}

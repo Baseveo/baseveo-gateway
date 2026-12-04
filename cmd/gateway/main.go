@@ -1,9 +1,10 @@
-// Command gateway runs the Baseveo gateway service.
+// Command gateway runs the Baseveo gateway, the only public entry point of a Baseveo project.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,13 +12,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/baseveo/baseveo-gateway/internal/accesstoken"
+	"github.com/baseveo/baseveo-gateway/internal/apikey"
+	"github.com/baseveo/baseveo-gateway/internal/config"
+	"github.com/baseveo/baseveo-gateway/internal/cors"
 	"github.com/baseveo/baseveo-gateway/internal/health"
+	"github.com/baseveo/baseveo-gateway/internal/proxy"
+	"github.com/baseveo/baseveo-gateway/internal/ratelimit"
 )
 
 const (
-	defaultPort       = "8000"
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
+	sweepInterval     = time.Minute
 )
 
 func main() {
@@ -28,19 +35,42 @@ func main() {
 }
 
 func run() error {
-	address := ":" + portFromEnvironment()
+	settings, err := config.Load(os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	limiter := ratelimit.New(settings.RateLimitPerMinute, time.Now)
+	strictLimiter := ratelimit.New(settings.AuthRateLimitPerMinute, time.Now)
+	go sweepPeriodically(signalContext, limiter, strictLimiter)
+
+	gateway := proxy.New(proxy.Dependencies{
+		Routes: []proxy.Route{
+			{Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, StrictPaths: []string{"/auth/v1/token", "/auth/v1/signup"}},
+			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest},
+			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, AcceptsAPIKeyInQuery: true},
+			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage},
+		},
+		APIKeys:       apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
+		AccessTokens:  accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),
+		Limiter:       limiter,
+		StrictLimiter: strictLimiter,
+		CORS:          cors.NewPolicy(settings.CORSAllowedOrigins),
+	})
 
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("gateway"))
+	router.Handle("/", gateway)
 
+	address := ":" + settings.Port
 	server := &http.Server{
 		Addr:              address,
 		Handler:           router,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
-
-	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -63,11 +93,18 @@ func run() error {
 	return server.Shutdown(shutdownContext)
 }
 
-// portFromEnvironment lets orchestrators override the port while keeping
-// distinct defaults so every service can run side by side on one machine.
-func portFromEnvironment() string {
-	if port := os.Getenv("PORT"); port != "" {
-		return port
+// sweepPeriodically frees the memory held for clients that went quiet.
+func sweepPeriodically(ctx context.Context, limiters ...*ratelimit.Limiter) {
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, limiter := range limiters {
+				limiter.Sweep()
+			}
+		}
 	}
-	return defaultPort
 }

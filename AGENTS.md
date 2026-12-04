@@ -1,17 +1,26 @@
 # baseveo-gateway
 
-Service Go de Baseveo. Rôle : Point d'entrée HTTP unique : routage vers les services, vérification des clés API et des JWT, limitation de débit.
+Gateway Go de Baseveo, seul service exposé publiquement. Fonctionnement et configuration dans `README.md`.
 
 ## Commandes
 
-- `make test` : tests unitaires (`go test -race ./...`)
+- `make test` : tests unitaires (`go test -race ./...`), sans réseau
 - `make lint` : golangci-lint v2, configuration dans `.golangci.yml`
 - `make check` : lint, tests et compilation, à lancer avant de rendre une modification
 
+## Structure
+
+- `internal/proxy` : le pipeline (CORS, routage, limite, clé, jeton, transmission) et les en-têtes d'identité
+- `internal/apikey` : reconnaissance des clés `anon` et `service_role`
+- `internal/accesstoken` : vérification des JWT émis par baseveo-auth (même règles que `baseveo-auth/internal/accesstoken`)
+- `internal/ratelimit` : token bucket par client
+- `internal/cors` : politique CORS
+- `internal/config` : variables d'environnement
+- `cmd/gateway/main.go` : déclaration des routes et câblage
+
 ## Conventions
 
-- Point d'entrée dans `cmd/gateway/`, code métier dans `internal/<domaine>/` (un paquet par domaine, pas par type de fichier).
 - Imports groupés stdlib, externes, puis `github.com/baseveo`.
-- Tests table-driven avec testify, Arrange-Act-Assert, sans base de données ni réseau.
-- Port par défaut 8000 ; le gateway (`baseveo-gateway`) est le seul point d'entrée public.
-- Aucun code n'est partagé entre services pour l'instant : on extrait une bibliothèque commune à la troisième duplication.
+- Tests table-driven avec testify, Arrange-Act-Assert ; horloge injectée ; les services sont simulés par un `http.RoundTripper` dans `internal/proxy/handler_test.go`.
+- Ne jamais transmettre un en-tête `X-Baseveo-*` venant du client : les services s'y fient pour connaître l'appelant.
+- La vérification JWT existe aussi dans baseveo-auth. À la troisième copie (rest ou storage), l'extraire dans un module Go partagé.
