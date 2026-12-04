@@ -1,4 +1,4 @@
-module github.com/marcforlacroix/baseforge-gateway
+module github.com/baseveo/baseveo-gateway
 
 go 1.26
 

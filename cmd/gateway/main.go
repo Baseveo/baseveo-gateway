@@ -1,4 +1,4 @@
-// Command gateway runs the Baseforge gateway service.
+// Command gateway runs the Baseveo gateway service.
 package main
 
 import (
@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/marcforlacroix/baseforge-gateway/internal/health"
+	"github.com/baseveo/baseveo-gateway/internal/health"
 )
 
 const (

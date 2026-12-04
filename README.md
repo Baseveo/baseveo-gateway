@@ -1,8 +1,8 @@
-# baseforge-gateway
+# baseveo-gateway
 
 Point d'entrée HTTP unique : routage vers les services, vérification des clés API et des JWT, limitation de débit.
 
-Fait partie de Baseforge, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseforge-docs/architecture.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`.
 
 ## Lancer
 
