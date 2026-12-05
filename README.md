@@ -12,6 +12,7 @@ Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'e
 | `/rest/v1` | rest | |
 | `/realtime/v1` | realtime | accepte aussi la clé en paramètre `?apikey=`, les navigateurs ne pouvant pas poser d'en-tête sur une WebSocket |
 | `/storage/v1` | storage | `GET` et `HEAD` sous `/storage/v1/public/` passent sans clé, en `anon` : les liens et `<img>` ne peuvent pas envoyer d'en-tête |
+| `/meta/v1` | meta | clé `service_role` seulement, sans jeton utilisateur : 403 sinon |
 
 Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en `/token`. `GET /healthz` répond sans clé.
 
@@ -22,7 +23,8 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 3. **Limitation de débit** par adresse IP (token bucket) ; au-delà, 429 `rate_limited` avec `Retry-After`.
 4. **Clé API** dans l'en-tête `apikey` (sauf lecture publique, voir Routes, où aucun jeton n'est vérifié ni transmis) : clé `anon` (clients publics) ou `service_role` (serveurs de confiance) ; sinon 401 `invalid_api_key`.
 5. **Jeton utilisateur** : un `Authorization: Bearer` différent de la clé API est vérifié comme JWT de baseveo-auth ; invalide, 401 `invalid_token`.
-6. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`. Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Service injoignable : 502 `upstream_unavailable`.
+6. **Rôle exigé** : une route réservée (`/meta/v1`) refuse tout autre rôle que `service_role`, 403 `forbidden`.
+7. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`. Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Service injoignable : 502 `upstream_unavailable`.
 
 ## Configuration
 
@@ -32,7 +34,7 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 | `ANON_KEY` | obligatoire, 32 octets minimum | Clé publique, distribuée aux applications clientes |
 | `SERVICE_ROLE_KEY` | obligatoire, 32 octets minimum, différente de `ANON_KEY` | Clé secrète, réservée aux serveurs |
 | `JWT_ISSUER` | `baseveo-auth` | Claim `iss` attendu |
-| `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004` | Adresses internes des services |
+| `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Adresses internes des services |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requêtes par minute et par IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Idem, sur la connexion et l'inscription |
 | `CORS_ALLOWED_ORIGINS` | aucune | Origines autorisées, séparées par des virgules ; `*` pour toutes |

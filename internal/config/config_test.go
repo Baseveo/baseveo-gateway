@@ -32,6 +32,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Equal(t, "8000", settings.Port)
 	assert.Equal(t, "http://auth:8001", settings.Upstreams.Auth.String())
 	assert.Equal(t, "http://storage:8004", settings.Upstreams.Storage.String())
+	assert.Equal(t, "http://meta:8005", settings.Upstreams.Meta.String())
 	assert.Equal(t, "baseveo-auth", settings.JWTIssuer)
 	assert.Equal(t, 600, settings.RateLimitPerMinute)
 	assert.Equal(t, 30, settings.AuthRateLimitPerMinute)

@@ -80,6 +80,7 @@ func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.
 			{Prefix: "/rest/v1", Upstream: upstream("rest:8002")},
 			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), AcceptsAPIKeyInQuery: true},
 			{Prefix: "/storage/v1", Upstream: upstream("storage:8004"), KeylessReadPrefixes: []string{"/storage/v1/public"}},
+			{Prefix: "/meta/v1", Upstream: upstream("meta:8005"), RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
 		AccessTokens:  accesstoken.NewVerifier([]byte(jwtSecret), jwtIssuer, clock),
@@ -363,6 +364,46 @@ func TestKeylessAccessStopsAtPublicReads(t *testing.T) {
 
 			assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 			assert.Zero(t, transport.count())
+		})
+	}
+}
+
+func TestAdminRoutesLetOnlyTheServiceRoleThrough(t *testing.T) {
+	tests := []struct {
+		name         string
+		headers      func(t *testing.T) map[string]string
+		expectedCode int
+	}{
+		{
+			name:         "service role key",
+			headers:      func(*testing.T) map[string]string { return map[string]string{"Apikey": serviceRoleKey} },
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:         "anon key",
+			headers:      func(*testing.T) map[string]string { return map[string]string{"Apikey": anonKey} },
+			expectedCode: http.StatusForbidden,
+		},
+		{
+			name: "service role key with a user token",
+			headers: func(t *testing.T) map[string]string {
+				return map[string]string{"Apikey": serviceRoleKey, "Authorization": "Bearer " + userToken(t, jwtSecret, now.Add(time.Hour))}
+			},
+			expectedCode: http.StatusForbidden,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+
+			recorder := serve(newGateway(transport), newRequest(t, http.MethodPost, "/meta/v1/query", test.headers(t)))
+
+			assert.Equal(t, test.expectedCode, recorder.Code)
+			if test.expectedCode == http.StatusForbidden {
+				assert.Contains(t, recorder.Body.String(), "forbidden")
+				assert.Zero(t, transport.count())
+			}
 		})
 	}
 }

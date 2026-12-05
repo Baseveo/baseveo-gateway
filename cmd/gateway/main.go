@@ -53,6 +53,7 @@ func run() error {
 			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest},
 			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, AcceptsAPIKeyInQuery: true},
 			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, KeylessReadPrefixes: []string{"/storage/v1/public"}},
+			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
 		AccessTokens:  accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),

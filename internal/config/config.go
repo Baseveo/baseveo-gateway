@@ -18,6 +18,7 @@ type Upstreams struct {
 	Rest     *url.URL
 	Realtime *url.URL
 	Storage  *url.URL
+	Meta     *url.URL
 }
 
 // Config holds the gateway settings.
@@ -59,6 +60,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	settings.Upstreams.Realtime, err = upstreamOr(lookup, "REALTIME_URL", "http://realtime:8003")
 	collect(err)
 	settings.Upstreams.Storage, err = upstreamOr(lookup, "STORAGE_URL", "http://storage:8004")
+	collect(err)
+	settings.Upstreams.Meta, err = upstreamOr(lookup, "META_URL", "http://meta:8005")
 	collect(err)
 	settings.RateLimitPerMinute, err = positiveIntegerOr(lookup, "RATE_LIMIT_PER_MINUTE", 600)
 	collect(err)

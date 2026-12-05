@@ -41,6 +41,9 @@ type Route struct {
 	// need no API key, for links and <img> tags that cannot send headers. Such reads always
 	// run as anon.
 	KeylessReadPrefixes []string
+	// RequiredRole, when set, is the only caller role let through, for admin services such as
+	// meta. A user token turns the caller into authenticated, so it is refused there too.
+	RequiredRole string
 }
 
 // RateLimiter decides whether a client may send one more request.
@@ -144,6 +147,11 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			}
 			callerRole, callerUserID = accesstoken.Role, claims.Subject
 		}
+	}
+
+	if route.RequiredRole != "" && callerRole != route.RequiredRole {
+		writeError(writer, http.StatusForbidden, "forbidden", "this service needs the "+route.RequiredRole+" key")
+		return
 	}
 
 	// Drop every identity header the client sent before setting the verified ones.
