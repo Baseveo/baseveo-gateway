@@ -7,6 +7,7 @@ Gateway Go de Baseveo, seul service exposé publiquement. Fonctionnement et conf
 - `make test` : tests unitaires (`go test -race ./...`), sans réseau
 - `make lint` : golangci-lint v2, configuration dans `.golangci.yml`
 - `make check` : lint, tests et compilation, à lancer avant de rendre une modification
+- CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint et `make test build`
 
 ## Structure
 
