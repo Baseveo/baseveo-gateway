@@ -59,3 +59,7 @@ Lance golangci-lint, les tests (avec le détecteur de race) puis la compilation.
 - La limite de débit est comptée par adresse TCP du client. Derrière un load balancer, tous les clients partagent son adresse ; il faudra lire `X-Forwarded-For` depuis une liste de proxys de confiance.
 - Les compteurs vivent en mémoire : avec plusieurs instances du gateway, chacune applique sa propre limite.
 - Le passage des WebSockets vers realtime n'est pas encore testé, faute de service realtime.
+
+## Licence
+
+Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.
