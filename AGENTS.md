@@ -8,6 +8,7 @@ Gateway Go de Baseveo, seul service exposé publiquement. Fonctionnement et conf
 - `make lint` : golangci-lint v2, configuration dans `.golangci.yml`
 - `make check` : lint, tests et compilation, à lancer avant de rendre une modification
 - CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint et `make test build`
+- Release (`.github/workflows/release.yml`, à chaque tag `v*.*.*`) : image amd64 et arm64 poussée sur `ghcr.io/baseveo/baseveo-gateway`, voir `baseveo-docs/releasing.md`
 
 ## Structure
 
