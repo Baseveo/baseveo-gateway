@@ -2,16 +2,29 @@ package config_test
 
 import (
 	"maps"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/baseveo/baseveo-gateway/internal/config"
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
+// publicKey is a fixed key, so every test reads the same value.
+var publicKey = generatedPublicKey(1)
+
+func generatedPublicKey(seed byte) string {
+	key, err := basetoken.GenerateKey(rand.NewChaCha8([32]byte{seed}))
+	if err != nil {
+		panic(err)
+	}
+	return key.Public().Encode()
+}
+
 var requiredValues = map[string]string{ //nolint:gosec // test fixtures, not real credentials
-	"JWT_SECRET":              "jwt-secret-jwt-secret-jwt-secret-0001",
+	"JWT_PUBLIC_KEYS":         publicKey,
 	"ANON_KEY":                "anon-key-anon-key-anon-key-anon-key-01",
 	"SERVICE_ROLE_KEY":        "service-key-service-key-service-key-01",
 	"AUTH_SERVICE_SECRET":     "auth-secret-auth-secret-auth-secret-01",
@@ -64,7 +77,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		overrides       map[string]string
 		expectedProblem string
 	}{
-		{name: "short JWT secret", overrides: map[string]string{"JWT_SECRET": "short"}, expectedProblem: "JWT_SECRET must be at least 32 bytes"},
+		{name: "missing public keys", overrides: map[string]string{"JWT_PUBLIC_KEYS": ""}, expectedProblem: "JWT_PUBLIC_KEYS: key 1: invalid access token key"},
+		{name: "malformed public keys", overrides: map[string]string{"JWT_PUBLIC_KEYS": publicKey + ",not-a-key"}, expectedProblem: "JWT_PUBLIC_KEYS: key 2: invalid access token key"},
 		{name: "missing anon key", overrides: map[string]string{"ANON_KEY": ""}, expectedProblem: "ANON_KEY must be at least 32 bytes"},
 		{name: "missing service secret", overrides: map[string]string{"META_SERVICE_SECRET": ""}, expectedProblem: "META_SERVICE_SECRET must be at least 32 bytes"},
 		{name: "short service secret", overrides: map[string]string{"REST_SERVICE_SECRET": "short"}, expectedProblem: "REST_SERVICE_SECRET must be at least 32 bytes"},
@@ -83,4 +97,13 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 			require.ErrorContains(t, err, test.expectedProblem)
 		})
 	}
+}
+
+func TestLoadReadsEveryListedPublicKey(t *testing.T) {
+	settings, err := config.Load(environment(map[string]string{"JWT_PUBLIC_KEYS": publicKey + "," + generatedPublicKey(2)}))
+
+	require.NoError(t, err)
+	require.Len(t, settings.JWTPublicKeys, 2)
+	assert.Equal(t, publicKey, settings.JWTPublicKeys[0].Encode())
+	assert.Equal(t, generatedPublicKey(2), settings.JWTPublicKeys[1].Encode())
 }

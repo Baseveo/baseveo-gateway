@@ -27,7 +27,7 @@ const (
 	UserIDHeader = "X-Baseveo-User-Id"
 	// SecretHeader carries the route's Secret, which shows the service the request comes
 	// from the gateway (baseveo-go/gatewayauth).
-	SecretHeader         = "X-Baseveo-Gateway-Secret"
+	SecretHeader         = "X-Baseveo-Gateway-Secret" //nolint:gosec // G101: the name of a header, not a credential
 	identityHeaderPrefix = "X-Baseveo-"
 )
 

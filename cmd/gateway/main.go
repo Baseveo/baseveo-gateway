@@ -43,6 +43,11 @@ func run() error {
 	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	accessTokens, err := accesstoken.NewVerifier(settings.JWTPublicKeys, settings.JWTIssuer, time.Now)
+	if err != nil {
+		return fmt.Errorf("create access token verifier: %w", err)
+	}
+
 	limiter := ratelimit.New(settings.RateLimitPerMinute, time.Now)
 	strictLimiter := ratelimit.New(settings.AuthRateLimitPerMinute, time.Now)
 	go sweepPeriodically(signalContext, limiter, strictLimiter)
@@ -56,8 +61,9 @@ func run() error {
 					"/auth/v1/token", "/auth/v1/signup", "/auth/v1/verify",
 					"/auth/v1/otp", "/auth/v1/recover", "/auth/v1/resend",
 				},
-				// OAuth redirects come from the browser, which cannot add an apikey header.
-				KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback"},
+				// OAuth redirects come from the browser, which cannot add an apikey header. The
+				// JWKS holds only public keys, fetched by JWT libraries that send no apikey either.
+				KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback", "/auth/v1/.well-known/jwks.json"},
 			},
 			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest},
 			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true},
@@ -65,7 +71,7 @@ func run() error {
 			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
-		AccessTokens:  accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),
+		AccessTokens:  accessTokens,
 		Limiter:       limiter,
 		StrictLimiter: strictLimiter,
 		CORS:          cors.NewPolicy(settings.CORSAllowedOrigins),

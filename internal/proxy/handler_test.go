@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,15 +21,15 @@ import (
 	"github.com/baseveo/baseveo-gateway/internal/cors"
 	"github.com/baseveo/baseveo-gateway/internal/proxy"
 	"github.com/baseveo/baseveo-gateway/internal/ratelimit"
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
 const (
 	anonKey        = "anon-key-anon-key-anon-key-anon-key-0001"
 	serviceRoleKey = "service-key-service-key-service-key-0001"
-	jwtSecret      = "test-secret-of-at-least-thirty-two-bytes"
 	jwtIssuer      = "baseveo-auth"
 	strictLimit    = 3
-	authSecret     = "auth-secret-auth-secret-auth-secret-0001"
+	authSecret     = "auth-secret-auth-secret-auth-secret-0001" //nolint:gosec // G101: a test fixture, not a real credential
 	restSecret     = "rest-secret-rest-secret-rest-secret-0001"
 	realtimeSecret = "realtime-secret-realtime-secret-00001"
 	storageSecret  = "storage-secret-storage-secret-0000001"
@@ -88,12 +89,35 @@ func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.
 			{Prefix: "/meta/v1", Upstream: upstream("meta:8005"), Secret: metaSecret, RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
-		AccessTokens:  accesstoken.NewVerifier([]byte(jwtSecret), jwtIssuer, clock),
+		AccessTokens:  trustedKeys(clock),
 		Limiter:       ratelimit.New(1000, clock),
 		StrictLimiter: ratelimit.New(strictLimit, clock),
 		CORS:          cors.NewPolicy(allowedOrigins),
 		Transport:     transport,
 	})
+}
+
+// signingKey and foreignKey are fixed keys: the gateway trusts the first only.
+var (
+	signingKey = generatedKey(1)
+	foreignKey = generatedKey(2)
+)
+
+func generatedKey(seed byte) *basetoken.PrivateKey {
+	key, err := basetoken.GenerateKey(rand.NewChaCha8([32]byte{seed}))
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+
+// trustedKeys verifies tokens against signingKey only.
+func trustedKeys(clock func() time.Time) *accesstoken.Verifier {
+	verifier, err := accesstoken.NewVerifier([]*basetoken.PublicKey{signingKey.Public()}, jwtIssuer, clock)
+	if err != nil {
+		panic(err)
+	}
+	return verifier
 }
 
 func newRequest(t *testing.T, method, target string, headers map[string]string) *http.Request {
@@ -111,12 +135,12 @@ func serve(gateway *proxy.Handler, request *http.Request) *httptest.ResponseReco
 	return recorder
 }
 
-func userToken(t *testing.T, secret string, expiresAt time.Time) string {
+func userToken(t *testing.T, key *basetoken.PrivateKey, expiresAt time.Time) string {
 	t.Helper()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	token, err := basetoken.Sign(jwt.MapClaims{
 		"sub": "user-1", "session_id": "session-1", "role": "authenticated",
 		"iss": jwtIssuer, "aud": accesstoken.Audience, "exp": expiresAt.Unix(),
-	}).SignedString([]byte(secret))
+	}, key)
 	require.NoError(t, err)
 	return token
 }
@@ -247,7 +271,7 @@ func TestTellsServicesWhoTheCallerIs(t *testing.T) {
 		{
 			name: "signed-in user",
 			headers: func(t *testing.T) map[string]string {
-				return map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + userToken(t, jwtSecret, now.Add(time.Hour))}
+				return map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + userToken(t, signingKey, now.Add(time.Hour))}
 			},
 			expectedRole:   "authenticated",
 			expectedUserID: "user-1",
@@ -280,9 +304,9 @@ func TestRejectsInvalidUserTokens(t *testing.T) {
 		name  string
 		token func(t *testing.T) string
 	}{
-		{name: "expired", token: func(t *testing.T) string { return userToken(t, jwtSecret, now.Add(-time.Second)) }},
-		{name: "signed with another secret", token: func(t *testing.T) string {
-			return userToken(t, "another-secret-of-at-least-32-bytes!", now.Add(time.Hour))
+		{name: "expired", token: func(t *testing.T) string { return userToken(t, signingKey, now.Add(-time.Second)) }},
+		{name: "signed with an untrusted key", token: func(t *testing.T) string {
+			return userToken(t, foreignKey, now.Add(time.Hour))
 		}},
 		{name: "not a JWT", token: func(*testing.T) string { return "garbage" }},
 	}
@@ -432,7 +456,7 @@ func TestAdminRoutesLetOnlyTheServiceRoleThrough(t *testing.T) {
 		{
 			name: "service role key with a user token",
 			headers: func(t *testing.T) map[string]string {
-				return map[string]string{"Apikey": serviceRoleKey, "Authorization": "Bearer " + userToken(t, jwtSecret, now.Add(time.Hour))}
+				return map[string]string{"Apikey": serviceRoleKey, "Authorization": "Bearer " + userToken(t, signingKey, now.Add(time.Hour))}
 			},
 			expectedCode: http.StatusForbidden,
 		},

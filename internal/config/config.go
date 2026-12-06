@@ -7,9 +7,11 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
-// minimumSecretBytes matches the HS256 output size; API keys get the same floor so they cannot be guessed.
+// minimumSecretBytes gives API keys and service secrets 256 bits, so they cannot be guessed.
 const minimumSecretBytes = 32
 
 // Upstreams are the internal addresses of the services behind the gateway.
@@ -33,9 +35,10 @@ type ServiceSecrets struct {
 
 // Config holds the gateway settings.
 type Config struct {
-	Port                   string
-	Upstreams              Upstreams
-	JWTSecret              []byte
+	Port      string
+	Upstreams Upstreams
+	// JWTPublicKeys verify user access tokens; several are listed during a key rotation.
+	JWTPublicKeys          []*basetoken.PublicKey
 	JWTIssuer              string
 	AnonKey                string
 	ServiceRoleKey         string
@@ -56,7 +59,6 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 
 	settings := Config{
 		Port:               valueOr(lookup, "PORT", "8000"),
-		JWTSecret:          []byte(valueOr(lookup, "JWT_SECRET", "")),
 		JWTIssuer:          valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 		AnonKey:            valueOr(lookup, "ANON_KEY", ""),
 		ServiceRoleKey:     valueOr(lookup, "SERVICE_ROLE_KEY", ""),
@@ -71,6 +73,10 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	var err error
+	settings.JWTPublicKeys, err = basetoken.ParsePublicKeys(valueOr(lookup, "JWT_PUBLIC_KEYS", ""))
+	if err != nil {
+		collect(fmt.Errorf("JWT_PUBLIC_KEYS: %w (printed by: auth generate-signing-key)", err))
+	}
 	settings.Upstreams.Auth, err = upstreamOr(lookup, "AUTH_URL", "http://auth:8001")
 	collect(err)
 	settings.Upstreams.Rest, err = upstreamOr(lookup, "REST_URL", "http://rest:8002")
@@ -94,7 +100,6 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		{"META_SERVICE_SECRET", settings.ServiceSecrets.Meta},
 		{"ANON_KEY", settings.AnonKey},
 		{"SERVICE_ROLE_KEY", settings.ServiceRoleKey},
-		{"JWT_SECRET", string(settings.JWTSecret)},
 	}
 	for index, secret := range secrets {
 		collect(requireSecret(secret.name, secret.value))

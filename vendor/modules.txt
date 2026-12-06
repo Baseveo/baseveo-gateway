@@ -1,0 +1,16 @@
+# github.com/baseveo/baseveo-go v0.5.0
+## explicit; go 1.27.0
+github.com/baseveo/baseveo-go/accesstoken
+# github.com/golang-jwt/jwt/v5 v5.4.0
+## explicit; go 1.21
+github.com/golang-jwt/jwt/v5
+# github.com/stretchr/testify v1.12.1
+## explicit; go 1.17
+github.com/stretchr/testify/assert
+github.com/stretchr/testify/assert/yaml
+github.com/stretchr/testify/internal/difflib
+github.com/stretchr/testify/internal/spew
+github.com/stretchr/testify/require
+# go.yaml.in/yaml/v3 v3.0.5
+## explicit; go 1.16
+go.yaml.in/yaml/v3

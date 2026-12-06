@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
 const (
 	// Audience is the aud claim baseveo-auth puts in user tokens.
-	Audience = "authenticated"
+	Audience = basetoken.Audience
 	// Role is the role granted to the holder of a valid user token.
 	Role = "authenticated"
 )
@@ -27,35 +29,28 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-// Verifier checks access tokens with the secret shared with baseveo-auth.
+// Verifier checks access tokens against the public keys of baseveo-auth (decision 0015): the
+// gateway can verify tokens but holds nothing that could forge one.
 type Verifier struct {
-	secret []byte
-	issuer string
-	now    func() time.Time
+	verifier *basetoken.Verifier
 }
 
-// NewVerifier returns a verifier for tokens issued by issuer. now is time.Now in production.
-func NewVerifier(secret []byte, issuer string, now func() time.Time) *Verifier {
-	return &Verifier{secret: secret, issuer: issuer, now: now}
+// NewVerifier returns a verifier for tokens issued by issuer and signed with one of keys.
+// now is time.Now in production.
+func NewVerifier(keys []*basetoken.PublicKey, issuer string, now func() time.Time) (*Verifier, error) {
+	verifier, err := basetoken.NewVerifier(keys, issuer, now)
+	if err != nil {
+		return nil, err
+	}
+	return &Verifier{verifier: verifier}, nil
 }
 
-// Verify checks the token's signature, algorithm, issuer, audience and expiry, and returns its claims.
+// Verify checks the token's algorithm, key, signatures, issuer, audience, expiry and subject,
+// and returns its claims.
 func (verifier *Verifier) Verify(value string) (Claims, error) {
 	var claims Claims
-	_, err := jwt.ParseWithClaims(value, &claims,
-		func(*jwt.Token) (any, error) { return verifier.secret, nil },
-		// Pinning the algorithm blocks "alg: none" and algorithm-confusion attacks.
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-		jwt.WithIssuer(verifier.issuer),
-		jwt.WithAudience(Audience),
-		jwt.WithExpirationRequired(),
-		jwt.WithTimeFunc(verifier.now),
-	)
-	if err != nil {
+	if err := verifier.verifier.Verify(value, &claims); err != nil {
 		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
-	}
-	if claims.Subject == "" {
-		return Claims{}, fmt.Errorf("%w: missing subject", ErrInvalidToken)
 	}
 	return claims, nil
 }
