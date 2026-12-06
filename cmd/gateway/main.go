@@ -49,7 +49,16 @@ func run() error {
 
 	gateway := proxy.New(proxy.Dependencies{
 		Routes: []proxy.Route{
-			{Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth, StrictPaths: []string{"/auth/v1/token", "/auth/v1/signup"}},
+			{
+				Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth,
+				// Endpoints that check passwords or codes, or that send emails.
+				StrictPaths: []string{
+					"/auth/v1/token", "/auth/v1/signup", "/auth/v1/verify",
+					"/auth/v1/otp", "/auth/v1/recover", "/auth/v1/resend",
+				},
+				// OAuth redirects come from the browser, which cannot add an apikey header.
+				KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback"},
+			},
 			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest},
 			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true},
 			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, KeylessReadPrefixes: []string{"/storage/v1/public"}},

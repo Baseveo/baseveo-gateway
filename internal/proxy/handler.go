@@ -42,9 +42,9 @@ type Route struct {
 	// StrictPaths are full paths, prefix included, limited by the strict limiter instead of the
 	// general one, for endpoints attackers hammer such as password sign-in.
 	StrictPaths []string
-	// KeylessReadPrefixes are full paths, prefix included, under which GET and HEAD requests
-	// need no API key, for links and <img> tags that cannot send headers. Such reads always
-	// run as anon.
+	// KeylessReadPrefixes are full paths, prefix included, at or under which GET and HEAD
+	// requests need no API key, for links, <img> tags and browser redirects that cannot send
+	// headers. Such reads always run as anon.
 	KeylessReadPrefixes []string
 	// RequiredRole, when set, is the only caller role let through, for admin services such as
 	// meta. A user token turns the caller into authenticated, so it is refused there too.
@@ -198,7 +198,7 @@ func (route compiledRoute) allowsKeylessRead(method, cleanPath string) bool {
 		return false
 	}
 	for _, prefix := range route.KeylessReadPrefixes {
-		if strings.HasPrefix(cleanPath, prefix+"/") {
+		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") {
 			return true
 		}
 	}

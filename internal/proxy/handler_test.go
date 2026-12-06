@@ -81,7 +81,7 @@ func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.
 	clock := func() time.Time { return now }
 	return proxy.New(proxy.Dependencies{
 		Routes: []proxy.Route{
-			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), Secret: authSecret, StrictPaths: []string{"/auth/v1/token"}},
+			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), Secret: authSecret, StrictPaths: []string{"/auth/v1/token"}, KeylessReadPrefixes: []string{"/auth/v1/authorize"}},
 			{Prefix: "/rest/v1", Upstream: upstream("rest:8002"), Secret: restSecret},
 			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), Secret: realtimeSecret, AcceptsAPIKeyInQuery: true},
 			{Prefix: "/storage/v1", Upstream: upstream("storage:8004"), Secret: storageSecret, KeylessReadPrefixes: []string{"/storage/v1/public"}},
@@ -376,6 +376,17 @@ func TestPublicFilesCanBeReadWithoutAnAPIKey(t *testing.T) {
 	}
 }
 
+func TestOAuthRedirectsReachAuthWithoutAnAPIKey(t *testing.T) {
+	transport := &recordingTransport{}
+
+	recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, "/auth/v1/authorize?provider=github", nil))
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	forwarded := transport.last(t)
+	assert.Equal(t, "/authorize", forwarded.URL.Path)
+	assert.Equal(t, "anon", forwarded.Header.Get(proxy.RoleHeader))
+}
+
 func TestKeylessAccessStopsAtPublicReads(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -387,6 +398,7 @@ func TestKeylessAccessStopsAtPublicReads(t *testing.T) {
 		{name: "private object", method: http.MethodGet, target: "/storage/v1/object/avatars/me.png"},
 		{name: "escaping the public path", method: http.MethodGet, target: "/storage/v1/public/../object/avatars/me.png"},
 		{name: "public path lookalike", method: http.MethodGet, target: "/storage/v1/publicity/x.png"},
+		{name: "keyless path lookalike", method: http.MethodGet, target: "/auth/v1/authorized"},
 	}
 
 	for _, test := range tests {
