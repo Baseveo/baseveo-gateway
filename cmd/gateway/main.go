@@ -49,11 +49,11 @@ func run() error {
 
 	gateway := proxy.New(proxy.Dependencies{
 		Routes: []proxy.Route{
-			{Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, StrictPaths: []string{"/auth/v1/token", "/auth/v1/signup"}},
-			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest},
-			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, AcceptsAPIKeyInQuery: true},
-			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, KeylessReadPrefixes: []string{"/storage/v1/public"}},
-			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, RequiredRole: apikey.RoleServiceRole},
+			{Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth, StrictPaths: []string{"/auth/v1/token", "/auth/v1/signup"}},
+			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest},
+			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true},
+			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, KeylessReadPrefixes: []string{"/storage/v1/public"}},
+			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
 		AccessTokens:  accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),

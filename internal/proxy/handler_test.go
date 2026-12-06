@@ -28,6 +28,11 @@ const (
 	jwtSecret      = "test-secret-of-at-least-thirty-two-bytes"
 	jwtIssuer      = "baseveo-auth"
 	strictLimit    = 3
+	authSecret     = "auth-secret-auth-secret-auth-secret-0001"
+	restSecret     = "rest-secret-rest-secret-rest-secret-0001"
+	realtimeSecret = "realtime-secret-realtime-secret-00001"
+	storageSecret  = "storage-secret-storage-secret-0000001"
+	metaSecret     = "meta-secret-meta-secret-meta-secret-0001"
 )
 
 var now = time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)
@@ -76,11 +81,11 @@ func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.
 	clock := func() time.Time { return now }
 	return proxy.New(proxy.Dependencies{
 		Routes: []proxy.Route{
-			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), StrictPaths: []string{"/auth/v1/token"}},
-			{Prefix: "/rest/v1", Upstream: upstream("rest:8002")},
-			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), AcceptsAPIKeyInQuery: true},
-			{Prefix: "/storage/v1", Upstream: upstream("storage:8004"), KeylessReadPrefixes: []string{"/storage/v1/public"}},
-			{Prefix: "/meta/v1", Upstream: upstream("meta:8005"), RequiredRole: apikey.RoleServiceRole},
+			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), Secret: authSecret, StrictPaths: []string{"/auth/v1/token"}},
+			{Prefix: "/rest/v1", Upstream: upstream("rest:8002"), Secret: restSecret},
+			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), Secret: realtimeSecret, AcceptsAPIKeyInQuery: true},
+			{Prefix: "/storage/v1", Upstream: upstream("storage:8004"), Secret: storageSecret, KeylessReadPrefixes: []string{"/storage/v1/public"}},
+			{Prefix: "/meta/v1", Upstream: upstream("meta:8005"), Secret: metaSecret, RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
 		AccessTokens:  accesstoken.NewVerifier([]byte(jwtSecret), jwtIssuer, clock),
@@ -140,6 +145,34 @@ func TestRoutesEachPrefixToItsServiceWithoutThePrefix(t *testing.T) {
 			forwarded := transport.last(t)
 			assert.Equal(t, test.expectedHost, forwarded.URL.Host)
 			assert.Equal(t, test.expectedURI, forwarded.URL.RequestURI())
+		})
+	}
+}
+
+func TestSendsEachServiceItsOwnSecret(t *testing.T) {
+	tests := []struct {
+		name           string
+		target         string
+		headers        map[string]string
+		expectedSecret string
+	}{
+		{name: "auth", target: "/auth/v1/user", headers: map[string]string{"Apikey": anonKey}, expectedSecret: authSecret},
+		{name: "rest", target: "/rest/v1/todos", headers: map[string]string{"Apikey": anonKey}, expectedSecret: restSecret},
+		{name: "realtime", target: "/realtime/v1/websocket?apikey=" + anonKey, expectedSecret: realtimeSecret},
+		{name: "keyless public read", target: "/storage/v1/public/logos/a.png", expectedSecret: storageSecret},
+		{name: "meta", target: "/meta/v1/schemas", headers: map[string]string{"Apikey": serviceRoleKey}, expectedSecret: metaSecret},
+		{name: "client sends another service's secret", target: "/rest/v1/todos", headers: map[string]string{"Apikey": anonKey, "X-Baseveo-Gateway-Secret": metaSecret}, expectedSecret: restSecret},
+		{name: "client asks to drop the secret as a hop-by-hop header", target: "/rest/v1/todos", headers: map[string]string{"Apikey": anonKey, "Connection": "X-Baseveo-Gateway-Secret"}, expectedSecret: restSecret},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+			request := newRequest(t, http.MethodGet, test.target, test.headers)
+
+			serve(newGateway(transport), request)
+
+			assert.Equal(t, []string{test.expectedSecret}, transport.last(t).Header.Values("X-Baseveo-Gateway-Secret"))
 		})
 	}
 }

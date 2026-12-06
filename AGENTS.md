@@ -25,4 +25,5 @@ Gateway Go de Baseveo, seul service exposé publiquement. Fonctionnement et conf
 - Imports groupés stdlib, externes, puis `github.com/baseveo`.
 - Tests table-driven avec testify, Arrange-Act-Assert ; horloge injectée ; les services sont simulés par un `http.RoundTripper` dans `internal/proxy/handler_test.go`.
 - Ne jamais transmettre un en-tête `X-Baseveo-*` venant du client : les services s'y fient pour connaître l'appelant.
+- Chaque route envoie le secret de son seul service (`X-Baseveo-Gateway-Secret`), posé dans `Rewrite` sur la requête sortante, pour qu'un en-tête `Connection` ne puisse pas le retirer.
 - La vérification JWT existe aussi dans baseveo-auth. À la troisième copie (rest ou storage), l'extraire dans un module Go partagé.

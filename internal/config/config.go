@@ -21,6 +21,16 @@ type Upstreams struct {
 	Meta     *url.URL
 }
 
+// ServiceSecrets are what the gateway sends each service to show the request comes from it.
+// Each service knows only its own, so a compromised service cannot call another one.
+type ServiceSecrets struct {
+	Auth     string
+	Rest     string
+	Realtime string
+	Storage  string
+	Meta     string
+}
+
 // Config holds the gateway settings.
 type Config struct {
 	Port                   string
@@ -32,6 +42,7 @@ type Config struct {
 	RateLimitPerMinute     int
 	AuthRateLimitPerMinute int
 	CORSAllowedOrigins     []string
+	ServiceSecrets         ServiceSecrets
 }
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
@@ -50,6 +61,13 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		AnonKey:            valueOr(lookup, "ANON_KEY", ""),
 		ServiceRoleKey:     valueOr(lookup, "SERVICE_ROLE_KEY", ""),
 		CORSAllowedOrigins: splitList(valueOr(lookup, "CORS_ALLOWED_ORIGINS", "")),
+		ServiceSecrets: ServiceSecrets{
+			Auth:     valueOr(lookup, "AUTH_SERVICE_SECRET", ""),
+			Rest:     valueOr(lookup, "REST_SERVICE_SECRET", ""),
+			Realtime: valueOr(lookup, "REALTIME_SERVICE_SECRET", ""),
+			Storage:  valueOr(lookup, "STORAGE_SERVICE_SECRET", ""),
+			Meta:     valueOr(lookup, "META_SERVICE_SECRET", ""),
+		},
 	}
 
 	var err error
@@ -68,17 +86,36 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	settings.AuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "AUTH_RATE_LIMIT_PER_MINUTE", 30)
 	collect(err)
 
-	collect(requireSecret("JWT_SECRET", string(settings.JWTSecret)))
-	collect(requireSecret("ANON_KEY", settings.AnonKey))
-	collect(requireSecret("SERVICE_ROLE_KEY", settings.ServiceRoleKey))
-	if settings.AnonKey != "" && settings.AnonKey == settings.ServiceRoleKey {
-		collect(errors.New("ANON_KEY and SERVICE_ROLE_KEY must differ"))
+	secrets := []namedSecret{
+		{"AUTH_SERVICE_SECRET", settings.ServiceSecrets.Auth},
+		{"REST_SERVICE_SECRET", settings.ServiceSecrets.Rest},
+		{"REALTIME_SERVICE_SECRET", settings.ServiceSecrets.Realtime},
+		{"STORAGE_SERVICE_SECRET", settings.ServiceSecrets.Storage},
+		{"META_SERVICE_SECRET", settings.ServiceSecrets.Meta},
+		{"ANON_KEY", settings.AnonKey},
+		{"SERVICE_ROLE_KEY", settings.ServiceRoleKey},
+		{"JWT_SECRET", string(settings.JWTSecret)},
+	}
+	for index, secret := range secrets {
+		collect(requireSecret(secret.name, secret.value))
+		// A shared value would let whoever holds one credential pass for another: the anon key
+		// ships in apps, and each service must not know the others' secrets.
+		for _, other := range secrets[index+1:] {
+			if secret.value != "" && secret.value == other.value {
+				collect(fmt.Errorf("%s and %s must differ", secret.name, other.name))
+			}
+		}
 	}
 
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)
 	}
 	return settings, nil
+}
+
+type namedSecret struct {
+	name  string
+	value string
 }
 
 func requireSecret(name, value string) error {

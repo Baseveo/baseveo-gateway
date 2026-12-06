@@ -23,8 +23,11 @@ import (
 // Headers the gateway sets for services. Any value sent by a client is removed first, so
 // services can trust them as long as only the gateway can reach them.
 const (
-	RoleHeader           = "X-Baseveo-Role"
-	UserIDHeader         = "X-Baseveo-User-Id"
+	RoleHeader   = "X-Baseveo-Role"
+	UserIDHeader = "X-Baseveo-User-Id"
+	// SecretHeader carries the route's Secret, which shows the service the request comes
+	// from the gateway (baseveo-go/gatewayauth).
+	SecretHeader         = "X-Baseveo-Gateway-Secret"
 	identityHeaderPrefix = "X-Baseveo-"
 )
 
@@ -32,6 +35,8 @@ const (
 type Route struct {
 	Prefix   string
 	Upstream *url.URL
+	// Secret is sent to the service with every request; the service refuses requests without it.
+	Secret string
 	// AcceptsAPIKeyInQuery is for WebSocket clients: browsers cannot set headers on the handshake.
 	AcceptsAPIKeyInQuery bool
 	// StrictPaths are full paths, prefix included, limited by the strict limiter instead of the
@@ -221,6 +226,9 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 			proxyRequest.SetXForwarded()
 			// Services learn the caller from the identity headers, never from the raw key.
 			proxyRequest.Out.Header.Del("Apikey")
+			// Set on the outgoing request, after the hop-by-hop headers are removed, so that a
+			// client naming it in Connection cannot strip it.
+			proxyRequest.Out.Header.Set(SecretHeader, route.Secret)
 		},
 		ErrorHandler: func(writer http.ResponseWriter, request *http.Request, err error) {
 			slog.ErrorContext(request.Context(), "upstream request failed", "upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)

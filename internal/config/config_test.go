@@ -11,9 +11,14 @@ import (
 )
 
 var requiredValues = map[string]string{ //nolint:gosec // test fixtures, not real credentials
-	"JWT_SECRET":       "jwt-secret-jwt-secret-jwt-secret-0001",
-	"ANON_KEY":         "anon-key-anon-key-anon-key-anon-key-01",
-	"SERVICE_ROLE_KEY": "service-key-service-key-service-key-01",
+	"JWT_SECRET":              "jwt-secret-jwt-secret-jwt-secret-0001",
+	"ANON_KEY":                "anon-key-anon-key-anon-key-anon-key-01",
+	"SERVICE_ROLE_KEY":        "service-key-service-key-service-key-01",
+	"AUTH_SERVICE_SECRET":     "auth-secret-auth-secret-auth-secret-01",
+	"REST_SERVICE_SECRET":     "rest-secret-rest-secret-rest-secret-01",
+	"REALTIME_SERVICE_SECRET": "realtime-secret-realtime-secret-0001",
+	"STORAGE_SERVICE_SECRET":  "storage-secret-storage-secret-000001",
+	"META_SERVICE_SECRET":     "meta-secret-meta-secret-meta-secret-01",
 }
 
 func environment(overrides map[string]string) func(string) (string, bool) {
@@ -37,6 +42,13 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Equal(t, 600, settings.RateLimitPerMinute)
 	assert.Equal(t, 30, settings.AuthRateLimitPerMinute)
 	assert.Empty(t, settings.CORSAllowedOrigins)
+	assert.Equal(t, config.ServiceSecrets{
+		Auth:     requiredValues["AUTH_SERVICE_SECRET"],
+		Rest:     requiredValues["REST_SERVICE_SECRET"],
+		Realtime: requiredValues["REALTIME_SERVICE_SECRET"],
+		Storage:  requiredValues["STORAGE_SERVICE_SECRET"],
+		Meta:     requiredValues["META_SERVICE_SECRET"],
+	}, settings.ServiceSecrets)
 }
 
 func TestLoadReadsCORSOriginsAsAList(t *testing.T) {
@@ -54,6 +66,10 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 	}{
 		{name: "short JWT secret", overrides: map[string]string{"JWT_SECRET": "short"}, expectedProblem: "JWT_SECRET must be at least 32 bytes"},
 		{name: "missing anon key", overrides: map[string]string{"ANON_KEY": ""}, expectedProblem: "ANON_KEY must be at least 32 bytes"},
+		{name: "missing service secret", overrides: map[string]string{"META_SERVICE_SECRET": ""}, expectedProblem: "META_SERVICE_SECRET must be at least 32 bytes"},
+		{name: "short service secret", overrides: map[string]string{"REST_SERVICE_SECRET": "short"}, expectedProblem: "REST_SERVICE_SECRET must be at least 32 bytes"},
+		{name: "two services with one secret", overrides: map[string]string{"REST_SERVICE_SECRET": requiredValues["META_SERVICE_SECRET"]}, expectedProblem: "REST_SERVICE_SECRET and META_SERVICE_SECRET must differ"},
+		{name: "service secret equal to an API key", overrides: map[string]string{"STORAGE_SERVICE_SECRET": requiredValues["ANON_KEY"]}, expectedProblem: "STORAGE_SERVICE_SECRET and ANON_KEY must differ"},
 		{name: "same key twice", overrides: map[string]string{"SERVICE_ROLE_KEY": requiredValues["ANON_KEY"]}, expectedProblem: "must differ"},
 		{name: "upstream without scheme", overrides: map[string]string{"REST_URL": "rest:8002"}, expectedProblem: "REST_URL must be an http or https URL"},
 		{name: "non-numeric limit", overrides: map[string]string{"RATE_LIMIT_PER_MINUTE": "lots"}, expectedProblem: "RATE_LIMIT_PER_MINUTE"},

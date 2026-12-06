@@ -24,7 +24,7 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 4. **Clé API** dans l'en-tête `apikey` (sauf lecture publique, voir Routes, où aucun jeton n'est vérifié ni transmis) : clé `anon` (clients publics) ou `service_role` (serveurs de confiance) ; sinon 401 `invalid_api_key`.
 5. **Jeton utilisateur** : un `Authorization: Bearer` différent de la clé API est vérifié comme JWT de baseveo-auth ; invalide, 401 `invalid_token`.
 6. **Rôle exigé** : une route réservée (`/meta/v1`) refuse tout autre rôle que `service_role`, 403 `forbidden`.
-7. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`. Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Service injoignable : 502 `upstream_unavailable`.
+7. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`. Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Chaque requête porte aussi le secret du service dans `X-Baseveo-Gateway-Secret` : le service refuse toute requête qui ne l'a pas (`baseveo-go/gatewayauth`). Service injoignable : 502 `upstream_unavailable`.
 
 ## Configuration
 
@@ -33,6 +33,7 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 | `JWT_SECRET` | obligatoire, 32 octets minimum | Même valeur que dans baseveo-auth |
 | `ANON_KEY` | obligatoire, 32 octets minimum | Clé publique, distribuée aux applications clientes |
 | `SERVICE_ROLE_KEY` | obligatoire, 32 octets minimum, différente de `ANON_KEY` | Clé secrète, réservée aux serveurs |
+| `AUTH_SERVICE_SECRET`, `REST_SERVICE_SECRET`, `REALTIME_SERVICE_SECRET`, `STORAGE_SERVICE_SECRET`, `META_SERVICE_SECRET` | obligatoires, 32 octets minimum, tous différents entre eux et des clés | Secret envoyé à chaque service ; chacun ne connaît que le sien (`GATEWAY_SECRET` de ce service) |
 | `JWT_ISSUER` | `baseveo-auth` | Claim `iss` attendu |
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Adresses internes des services |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requêtes par minute et par IP |
@@ -45,7 +46,7 @@ Générer une clé : `openssl rand -base64 48`.
 ## Lancer
 
 ```bash
-make build && JWT_SECRET=... ANON_KEY=... SERVICE_ROLE_KEY=... ./bin/gateway
+make build && JWT_SECRET=... ANON_KEY=... SERVICE_ROLE_KEY=... AUTH_SERVICE_SECRET=... REST_SERVICE_SECRET=... REALTIME_SERVICE_SECRET=... STORAGE_SERVICE_SECRET=... META_SERVICE_SECRET=... ./bin/gateway
 ```
 
 ## Vérifier
