@@ -8,8 +8,9 @@ import (
 
 const (
 	allowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-	// Cache-Control and X-Metadata describe an uploaded file (storage, decision 0019).
-	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range, Cache-Control, X-Metadata"
+	// Cache-Control and X-Metadata describe an uploaded file (storage, decision 0019), and
+	// X-Upsert lets an upload replace an existing one.
+	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range, Cache-Control, X-Metadata, X-Upsert"
 	// X-Request-Id is proxy.RequestIDHeader: a browser app needs it to report a failure.
 	exposedHeaders = "Content-Range, Retry-After, X-Request-Id"
 	// preflightMaxAge lets browsers reuse a preflight answer for ten minutes.
