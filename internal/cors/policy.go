@@ -9,7 +9,8 @@ import (
 const (
 	allowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range"
-	exposedHeaders = "Content-Range, Retry-After"
+	// X-Request-Id is proxy.RequestIDHeader: a browser app needs it to report a failure.
+	exposedHeaders = "Content-Range, Retry-After, X-Request-Id"
 	// preflightMaxAge lets browsers reuse a preflight answer for ten minutes.
 	preflightMaxAge = "600"
 )

@@ -18,6 +18,7 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 
 ## Ce que fait chaque requête
 
+0. **Identifiant de requête** : le gateway donne à chaque requête un identifiant aléatoire (26 caractères base32), renvoyé au client dans `X-Request-Id` sur toute réponse, erreurs du gateway comprises, et transmis au service dans le même en-tête. Une valeur envoyée par le client est remplacée, et celle d'un service est retirée de sa réponse. CORS l'expose aux navigateurs. C'est l'identifiant à donner pour retrouver une `internal_error` dans les logs.
 1. **CORS** : les preflights sont traités directement, sans clé.
 2. **Routage** : le chemin est normalisé (`.` et `..`), puis associé à un préfixe ; sinon 404 `not_found`.
 3. **Limitation de débit** par adresse IP (token bucket) ; au-delà, 429 `rate_limited` avec `Retry-After`.

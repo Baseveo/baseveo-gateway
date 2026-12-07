@@ -3,6 +3,7 @@
 package proxy
 
 import (
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"math"
@@ -30,6 +31,10 @@ const (
 	// from the gateway (baseveo-go/gatewayauth).
 	SecretHeader         = "X-Baseveo-Gateway-Secret" //nolint:gosec // G101: the name of a header, not a credential
 	identityHeaderPrefix = "X-Baseveo-"
+	// RequestIDHeader names each request, in the response for the client and in the request for
+	// the service, so that one ID finds the request in every log. The gateway always chooses
+	// it: a client could otherwise make two requests look like one, or write into the logs.
+	RequestIDHeader = "X-Request-Id"
 )
 
 // Route sends every request under Prefix to Upstream, without the prefix.
@@ -97,6 +102,11 @@ func New(dependencies Dependencies) *Handler {
 // ServeHTTP runs the pipeline. The order matters: rate limiting comes before key checks so
 // that guessing keys is limited too.
 func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	// Set first, so that every answer carries it, the gateway's own errors included.
+	requestID := rand.Text()
+	writer.Header().Set(RequestIDHeader, requestID)
+	request.Header.Set(RequestIDHeader, requestID)
+
 	if handler.dependencies.CORS.Apply(writer, request) {
 		return
 	}
@@ -262,9 +272,17 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 			// Set on the outgoing request, after the hop-by-hop headers are removed, so that a
 			// client naming it in Connection cannot strip it.
 			proxyRequest.Out.Header.Set(SecretHeader, route.Secret)
+			// For the same reason, copied from the incoming request rather than left to pass.
+			proxyRequest.Out.Header.Set(RequestIDHeader, proxyRequest.In.Header.Get(RequestIDHeader))
+		},
+		ModifyResponse: func(response *http.Response) error {
+			// The gateway's ID is already in the answer; a service's own would make two.
+			response.Header.Del(RequestIDHeader)
+			return nil
 		},
 		ErrorHandler: func(writer http.ResponseWriter, request *http.Request, err error) {
-			slog.ErrorContext(request.Context(), "upstream request failed", "upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)
+			slog.ErrorContext(request.Context(), "upstream request failed", "request_id", request.Header.Get(RequestIDHeader),
+				"upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)
 			httperror.Write(writer, http.StatusBadGateway, httperror.Response{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})
 		},
 	}
