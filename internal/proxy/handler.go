@@ -3,8 +3,11 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net"
@@ -28,6 +31,10 @@ import (
 const (
 	RoleHeader   = "X-Baseveo-Role"
 	UserIDHeader = "X-Baseveo-User-Id"
+	// UserMetadataHeader and AppMetadataHeader carry the metadata objects of a user's token, in
+	// compact JSON, for row level security policies (decision 0018).
+	UserMetadataHeader = "X-Baseveo-User-Metadata"
+	AppMetadataHeader  = "X-Baseveo-App-Metadata"
 	// SecretHeader carries the route's Secret, which shows the service the request comes
 	// from the gateway (baseveo-go/gatewayauth).
 	SecretHeader         = "X-Baseveo-Gateway-Secret" //nolint:gosec // G101: the name of a header, not a credential
@@ -141,6 +148,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		presentedKey = request.URL.Query().Get("apikey")
 	}
 	var callerRole, callerUserID string
+	var callerMetadata map[string]string
 	if presentedKey == "" && route.allowsKeylessRead(request.Method, cleanPath) {
 		// No token is checked or forwarded: the read runs as anon whatever the request carries.
 		callerRole = apikey.RoleAnon
@@ -167,7 +175,12 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 				httperror.Write(writer, http.StatusUnauthorized, httperror.Response{Error: "invalid_token", Reason: reason, Message: "invalid or expired access token"})
 				return
 			}
-			callerRole, callerUserID = accesstoken.Role, claims.Subject
+			metadata, err := metadataHeaders(claims)
+			if err != nil {
+				httperror.Write(writer, http.StatusUnauthorized, httperror.Response{Error: "invalid_token", Reason: "invalid_token", Message: "invalid or expired access token"})
+				return
+			}
+			callerRole, callerUserID, callerMetadata = accesstoken.Role, claims.Subject, metadata
 		}
 	}
 
@@ -189,10 +202,30 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if callerUserID != "" {
 		request.Header.Set(UserIDHeader, callerUserID)
 	}
+	for name, value := range callerMetadata {
+		request.Header.Set(name, value)
+	}
 
 	request.URL.Path = cleanPath
 	request.URL.RawPath = ""
 	route.proxy.ServeHTTP(writer, request)
+}
+
+// metadataHeaders gives the metadata headers of a user's token, compacted so that no line
+// break of the JSON can reach a header. A token without metadata gives none.
+func metadataHeaders(claims accesstoken.Claims) (map[string]string, error) {
+	headers := map[string]string{}
+	for name, value := range map[string]json.RawMessage{UserMetadataHeader: claims.UserMetadata, AppMetadataHeader: claims.AppMetadata} {
+		if len(value) == 0 || string(value) == "null" {
+			continue
+		}
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, value); err != nil {
+			return nil, fmt.Errorf("compact %s: %w", name, err)
+		}
+		headers[name] = compacted.String()
+	}
+	return headers, nil
 }
 
 // apiKeyError says whether the key is missing, sent where this route does not read it, or

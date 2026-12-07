@@ -2,6 +2,7 @@
 package accesstoken
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -31,6 +32,10 @@ type Claims struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	SessionID string `json:"session_id"`
+	// UserMetadata and AppMetadata are JSON objects (decision 0018), absent from tokens issued
+	// before them. They stay raw: the gateway passes them on without reading them.
+	UserMetadata json.RawMessage `json:"user_metadata"`
+	AppMetadata  json.RawMessage `json:"app_metadata"`
 	jwt.RegisteredClaims
 }
 

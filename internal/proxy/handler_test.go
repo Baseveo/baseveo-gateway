@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"errors"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -137,12 +138,58 @@ func serve(gateway *proxy.Handler, request *http.Request) *httptest.ResponseReco
 
 func userToken(t *testing.T, key *basetoken.PrivateKey, expiresAt time.Time) string {
 	t.Helper()
-	token, err := basetoken.Sign(jwt.MapClaims{
+	return userTokenWith(t, key, expiresAt, jwt.MapClaims{})
+}
+
+// userTokenWith signs a user token with extra claims, such as metadata.
+func userTokenWith(t *testing.T, key *basetoken.PrivateKey, expiresAt time.Time, extra jwt.MapClaims) string {
+	t.Helper()
+	claims := jwt.MapClaims{
 		"sub": "user-1", "session_id": "session-1", "role": "authenticated",
 		"iss": jwtIssuer, "aud": accesstoken.Audience, "exp": expiresAt.Unix(),
-	}, key)
+	}
+	maps.Copy(claims, extra)
+	token, err := basetoken.Sign(claims, key)
 	require.NoError(t, err)
 	return token
+}
+
+func TestTheMetadataOfAUserTokenReachesTheService(t *testing.T) {
+	transport := &recordingTransport{}
+	token := userTokenWith(t, signingKey, now.Add(time.Hour), jwt.MapClaims{
+		"user_metadata": map[string]any{"name": "Zoé"},
+		"app_metadata":  map[string]any{"plan": "pro", "providers": []string{"email"}},
+	})
+
+	serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + token}))
+
+	forwarded := transport.last(t)
+	assert.JSONEq(t, `{"name":"Zoé"}`, forwarded.Header.Get(proxy.UserMetadataHeader))
+	assert.JSONEq(t, `{"plan":"pro","providers":["email"]}`, forwarded.Header.Get(proxy.AppMetadataHeader))
+}
+
+func TestMetadataHeadersSentByAClientNeverReachTheService(t *testing.T) {
+	transport := &recordingTransport{}
+
+	serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{
+		"Apikey": anonKey, proxy.AppMetadataHeader: `{"role":"admin"}`, proxy.UserMetadataHeader: `{"name":"Mallory"}`,
+	}))
+
+	forwarded := transport.last(t)
+	assert.Empty(t, forwarded.Header.Values(proxy.AppMetadataHeader))
+	assert.Empty(t, forwarded.Header.Values(proxy.UserMetadataHeader))
+}
+
+func TestATokenFromBeforeMetadataSendsNoMetadataHeader(t *testing.T) {
+	transport := &recordingTransport{}
+
+	serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{
+		"Apikey": anonKey, "Authorization": "Bearer " + userToken(t, signingKey, now.Add(time.Hour)),
+	}))
+
+	forwarded := transport.last(t)
+	assert.Empty(t, forwarded.Header.Values(proxy.AppMetadataHeader))
+	assert.Empty(t, forwarded.Header.Values(proxy.UserMetadataHeader))
 }
 
 func TestRoutesEachPrefixToItsServiceWithoutThePrefix(t *testing.T) {
