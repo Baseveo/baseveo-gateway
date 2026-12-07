@@ -20,6 +20,7 @@ import (
 	"github.com/baseveo/baseveo-gateway/internal/apikey"
 	"github.com/baseveo/baseveo-gateway/internal/cors"
 	"github.com/baseveo/baseveo-go/httperror"
+	"github.com/baseveo/baseveo-go/requestid"
 )
 
 // Headers the gateway sets for services. Any value sent by a client is removed first, so
@@ -34,7 +35,7 @@ const (
 	// RequestIDHeader names each request, in the response for the client and in the request for
 	// the service, so that one ID finds the request in every log. The gateway always chooses
 	// it: a client could otherwise make two requests look like one, or write into the logs.
-	RequestIDHeader = "X-Request-Id"
+	RequestIDHeader = requestid.Header
 )
 
 // Route sends every request under Prefix to Upstream, without the prefix.
