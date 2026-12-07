@@ -3,7 +3,6 @@
 package proxy
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
@@ -19,6 +18,7 @@ import (
 	"github.com/baseveo/baseveo-gateway/internal/accesstoken"
 	"github.com/baseveo/baseveo-gateway/internal/apikey"
 	"github.com/baseveo/baseveo-gateway/internal/cors"
+	"github.com/baseveo/baseveo-go/httperror"
 )
 
 // Headers the gateway sets for services. Any value sent by a client is removed first, so
@@ -85,16 +85,6 @@ type compiledRoute struct {
 	proxy *httputil.ReverseProxy
 }
 
-// errorResponse is the error format of decision 0016: error and message always, every other
-// field only when it has a value.
-type errorResponse struct {
-	Error     string   `json:"error"`
-	Reason    string   `json:"reason,omitempty"`
-	Message   string   `json:"message"`
-	Parameter string   `json:"parameter,omitempty"`
-	Expected  []string `json:"expected,omitempty"`
-}
-
 // New builds the gateway handler.
 func New(dependencies Dependencies) *Handler {
 	handler := &Handler{dependencies: dependencies}
@@ -116,7 +106,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	cleanPath := path.Clean("/" + request.URL.Path)
 	route, found := handler.match(cleanPath)
 	if !found {
-		writeError(writer, http.StatusNotFound, errorResponse{
+		httperror.Write(writer, http.StatusNotFound, httperror.Response{
 			Error: "not_found", Reason: "unknown_service", Message: "no service at " + cleanPath, Expected: handler.prefixes(),
 		})
 		return
@@ -129,7 +119,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if allowed, retryAfter := limiter.Allow(clientIP(request)); !allowed {
 		seconds := strconv.Itoa(int(math.Ceil(retryAfter.Seconds())))
 		writer.Header().Set("Retry-After", seconds)
-		writeError(writer, http.StatusTooManyRequests, errorResponse{
+		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
 			Error: "rate_limited", Reason: reason, Message: "too many " + attempts + " from this address, retry in " + seconds + " seconds",
 		})
 		return
@@ -147,7 +137,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	} else {
 		role, valid := handler.dependencies.APIKeys.Identify(presentedKey)
 		if !valid {
-			writeError(writer, http.StatusUnauthorized, apiKeyError(request, presentedKey))
+			httperror.Write(writer, http.StatusUnauthorized, apiKeyError(request, presentedKey))
 			return
 		}
 		callerRole = role
@@ -163,7 +153,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 					reason = "token_expired"
 				}
 				writer.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-				writeError(writer, http.StatusUnauthorized, errorResponse{Error: "invalid_token", Reason: reason, Message: "invalid or expired access token"})
+				httperror.Write(writer, http.StatusUnauthorized, httperror.Response{Error: "invalid_token", Reason: reason, Message: "invalid or expired access token"})
 				return
 			}
 			callerRole, callerUserID = accesstoken.Role, claims.Subject
@@ -171,7 +161,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 
 	if route.RequiredRole != "" && callerRole != route.RequiredRole {
-		writeError(writer, http.StatusForbidden, errorResponse{
+		httperror.Write(writer, http.StatusForbidden, httperror.Response{
 			Error: "forbidden", Reason: "role_not_allowed", Message: "this service needs the " + route.RequiredRole + " key",
 			Parameter: "apikey", Expected: []string{route.RequiredRole},
 		})
@@ -196,8 +186,8 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 
 // apiKeyError says whether the key is missing, sent where this route does not read it, or
 // unknown. None of these reveals a key.
-func apiKeyError(request *http.Request, presentedKey string) errorResponse {
-	response := errorResponse{Error: "invalid_api_key", Reason: "missing_api_key", Parameter: "apikey"}
+func apiKeyError(request *http.Request, presentedKey string) httperror.Response {
+	response := httperror.Response{Error: "invalid_api_key", Reason: "missing_api_key", Parameter: "apikey"}
 	switch {
 	case presentedKey != "":
 		response.Reason, response.Message = "unknown_api_key", "this API key belongs to no project here"
@@ -275,7 +265,7 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 		},
 		ErrorHandler: func(writer http.ResponseWriter, request *http.Request, err error) {
 			slog.ErrorContext(request.Context(), "upstream request failed", "upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)
-			writeError(writer, http.StatusBadGateway, errorResponse{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})
+			httperror.Write(writer, http.StatusBadGateway, httperror.Response{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})
 		},
 	}
 }
@@ -288,14 +278,4 @@ func clientIP(request *http.Request) string {
 		return request.RemoteAddr
 	}
 	return host
-}
-
-func writeError(writer http.ResponseWriter, status int, response errorResponse) {
-	writer.Header().Set("Content-Type", "application/json")
-	// Messages may quote the request, such as its path; nosniff keeps browsers from rendering them.
-	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	writer.WriteHeader(status)
-	if err := json.NewEncoder(writer).Encode(response); err != nil {
-		slog.Warn("error response not written", "error", err)
-	}
 }
