@@ -26,6 +26,21 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 6. **Rôle exigé** : une route réservée (`/meta/v1`) refuse tout autre rôle que `service_role`, 403 `forbidden`.
 7. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`. Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Chaque requête porte aussi le secret du service dans `X-Baseveo-Gateway-Secret` : le service refuse toute requête qui ne l'a pas (`baseveo-go/gatewayauth`). Service injoignable : 502 `upstream_unavailable`.
 
+## Erreurs
+
+Format de la décision 0016 : `{"error", "message"}`, plus `reason`, `parameter` et `expected` quand ils ont une valeur. Toutes les réponses d'erreur portent `X-Content-Type-Options: nosniff`.
+
+| Statut | `error` | `reason` | Particularité |
+| --- | --- | --- | --- |
+| 404 | `not_found` | `unknown_service` | `expected` liste les préfixes des services |
+| 429 | `rate_limited` | `request_limit`, ou `sign_in_limit` sur les routes à limite stricte | `Retry-After`, et le délai dans le message |
+| 401 | `invalid_api_key` | `missing_api_key` (absente, ou dans l'URL d'une route qui ne la lit que dans l'en-tête), `unknown_api_key` | `parameter` vaut `apikey` |
+| 401 | `invalid_token` | `token_expired` (jeton authentique mais expiré : renouveler la session), `invalid_token` | `WWW-Authenticate: Bearer error="invalid_token"` |
+| 403 | `forbidden` | `role_not_allowed` | `expected` donne le rôle exigé |
+| 502 | `upstream_unavailable` | | le message nomme le préfixe du service |
+
+La signature d'un jeton est vérifiée avant son expiration : un jeton forgé n'obtient jamais `token_expired`.
+
 ## Configuration
 
 | Variable | Défaut | Rôle |

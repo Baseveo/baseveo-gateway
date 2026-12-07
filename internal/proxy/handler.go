@@ -4,6 +4,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"net"
@@ -84,9 +85,14 @@ type compiledRoute struct {
 	proxy *httputil.ReverseProxy
 }
 
+// errorResponse is the error format of decision 0016: error and message always, every other
+// field only when it has a value.
 type errorResponse struct {
-	Error   string `json:"error"`
-	Message string `json:"message"`
+	Error     string   `json:"error"`
+	Reason    string   `json:"reason,omitempty"`
+	Message   string   `json:"message"`
+	Parameter string   `json:"parameter,omitempty"`
+	Expected  []string `json:"expected,omitempty"`
 }
 
 // New builds the gateway handler.
@@ -110,17 +116,22 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	cleanPath := path.Clean("/" + request.URL.Path)
 	route, found := handler.match(cleanPath)
 	if !found {
-		writeError(writer, http.StatusNotFound, "not_found", "no service at this path")
+		writeError(writer, http.StatusNotFound, errorResponse{
+			Error: "not_found", Reason: "unknown_service", Message: "no service at " + cleanPath, Expected: handler.prefixes(),
+		})
 		return
 	}
 
-	limiter := handler.dependencies.Limiter
+	limiter, reason, attempts := handler.dependencies.Limiter, "request_limit", "requests"
 	if route.isStrict(cleanPath) {
-		limiter = handler.dependencies.StrictLimiter
+		limiter, reason, attempts = handler.dependencies.StrictLimiter, "sign_in_limit", "sign-in attempts"
 	}
 	if allowed, retryAfter := limiter.Allow(clientIP(request)); !allowed {
-		writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
-		writeError(writer, http.StatusTooManyRequests, "rate_limited", "too many requests, retry later")
+		seconds := strconv.Itoa(int(math.Ceil(retryAfter.Seconds())))
+		writer.Header().Set("Retry-After", seconds)
+		writeError(writer, http.StatusTooManyRequests, errorResponse{
+			Error: "rate_limited", Reason: reason, Message: "too many " + attempts + " from this address, retry in " + seconds + " seconds",
+		})
 		return
 	}
 
@@ -136,7 +147,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	} else {
 		role, valid := handler.dependencies.APIKeys.Identify(presentedKey)
 		if !valid {
-			writeError(writer, http.StatusUnauthorized, "invalid_api_key", "missing or invalid apikey")
+			writeError(writer, http.StatusUnauthorized, apiKeyError(request, presentedKey))
 			return
 		}
 		callerRole = role
@@ -146,8 +157,13 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if bearer, present := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); present && bearer != presentedKey {
 			claims, err := handler.dependencies.AccessTokens.Verify(bearer)
 			if err != nil {
+				// token_expired tells the client that refreshing its session will help.
+				reason := "invalid_token"
+				if errors.Is(err, accesstoken.ErrTokenExpired) {
+					reason = "token_expired"
+				}
 				writer.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-				writeError(writer, http.StatusUnauthorized, "invalid_token", "invalid or expired access token")
+				writeError(writer, http.StatusUnauthorized, errorResponse{Error: "invalid_token", Reason: reason, Message: "invalid or expired access token"})
 				return
 			}
 			callerRole, callerUserID = accesstoken.Role, claims.Subject
@@ -155,7 +171,10 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 
 	if route.RequiredRole != "" && callerRole != route.RequiredRole {
-		writeError(writer, http.StatusForbidden, "forbidden", "this service needs the "+route.RequiredRole+" key")
+		writeError(writer, http.StatusForbidden, errorResponse{
+			Error: "forbidden", Reason: "role_not_allowed", Message: "this service needs the " + route.RequiredRole + " key",
+			Parameter: "apikey", Expected: []string{route.RequiredRole},
+		})
 		return
 	}
 
@@ -173,6 +192,30 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	request.URL.Path = cleanPath
 	request.URL.RawPath = ""
 	route.proxy.ServeHTTP(writer, request)
+}
+
+// apiKeyError says whether the key is missing, sent where this route does not read it, or
+// unknown. None of these reveals a key.
+func apiKeyError(request *http.Request, presentedKey string) errorResponse {
+	response := errorResponse{Error: "invalid_api_key", Reason: "missing_api_key", Parameter: "apikey"}
+	switch {
+	case presentedKey != "":
+		response.Reason, response.Message = "unknown_api_key", "this API key belongs to no project here"
+	case request.URL.Query().Has("apikey"):
+		response.Message = "this route takes the API key in the apikey header, not in the query"
+	default:
+		response.Message = "send the project's API key in the apikey header"
+	}
+	return response
+}
+
+// prefixes lists the public path of each service, in route order.
+func (handler *Handler) prefixes() []string {
+	prefixes := make([]string, 0, len(handler.routes))
+	for _, route := range handler.routes {
+		prefixes = append(prefixes, route.Prefix)
+	}
+	return prefixes
 }
 
 func (handler *Handler) match(cleanPath string) (compiledRoute, bool) {
@@ -232,7 +275,7 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 		},
 		ErrorHandler: func(writer http.ResponseWriter, request *http.Request, err error) {
 			slog.ErrorContext(request.Context(), "upstream request failed", "upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)
-			writeError(writer, http.StatusBadGateway, "upstream_unavailable", "the service is unavailable")
+			writeError(writer, http.StatusBadGateway, errorResponse{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})
 		},
 	}
 }
@@ -247,10 +290,12 @@ func clientIP(request *http.Request) string {
 	return host
 }
 
-func writeError(writer http.ResponseWriter, status int, code, message string) {
+func writeError(writer http.ResponseWriter, status int, response errorResponse) {
 	writer.Header().Set("Content-Type", "application/json")
+	// Messages may quote the request, such as its path; nosniff keeps browsers from rendering them.
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	writer.WriteHeader(status)
-	if err := json.NewEncoder(writer).Encode(errorResponse{Error: code, Message: message}); err != nil {
+	if err := json.NewEncoder(writer).Encode(response); err != nil {
 		slog.Warn("error response not written", "error", err)
 	}
 }
