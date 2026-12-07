@@ -11,7 +11,7 @@ Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'e
 | `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover` et `resend` ont une limite de débit stricte ; `GET /auth/v1/authorize` et `GET /auth/v1/callback` (redirections OAuth) ainsi que `GET /auth/v1/.well-known/jwks.json` (clés publiques des jetons) se passent de clé API et s'exécutent en `anon` |
 | `/rest/v1` | rest | |
 | `/realtime/v1` | realtime | accepte aussi la clé en paramètre `?apikey=`, les navigateurs ne pouvant pas poser d'en-tête sur une WebSocket |
-| `/storage/v1` | storage | `GET` et `HEAD` sous `/storage/v1/public/` passent sans clé, en `anon` : les liens et `<img>` ne peuvent pas envoyer d'en-tête |
+| `/storage/v1` | storage | `GET` et `HEAD` sous `/storage/v1/public/` et `/storage/v1/signed/` (URL signées, vérifiées par storage) passent sans clé, en `anon` : les liens et `<img>` ne peuvent pas envoyer d'en-tête |
 | `/meta/v1` | meta | clé `service_role` seulement, sans jeton utilisateur : 403 sinon |
 
 Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en `/token`. `GET /healthz` répond sans clé.

@@ -67,7 +67,9 @@ func run() error {
 			},
 			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest},
 			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true},
-			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, KeylessReadPrefixes: []string{"/storage/v1/public"}},
+			// Public files and signed URLs are opened by links and <img> tags, which send no
+			// apikey; storage checks the bucket or the URL's signature itself.
+			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/signed"}},
 			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole},
 		},
 		APIKeys:       apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
