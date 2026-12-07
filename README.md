@@ -11,7 +11,7 @@ Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'e
 | `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover` et `resend` ont une limite de débit stricte ; `GET /auth/v1/authorize` et `GET /auth/v1/callback` (redirections OAuth) ainsi que `GET /auth/v1/.well-known/jwks.json` (clés publiques des jetons) se passent de clé API et s'exécutent en `anon` |
 | `/rest/v1` | rest | |
 | `/realtime/v1` | realtime | accepte aussi la clé en paramètre `?apikey=`, les navigateurs ne pouvant pas poser d'en-tête sur une WebSocket |
-| `/storage/v1` | storage | `GET` et `HEAD` sous `/storage/v1/public/` passent sans clé, en `anon` : les liens et `<img>` ne peuvent pas envoyer d'en-tête |
+| `/storage/v1` | storage | `GET` et `HEAD` sous `/storage/v1/public/` et `/storage/v1/sign/`, et `PUT` sous `/storage/v1/upload/sign/`, passent sans clé, en `anon` : les liens et `<img>` ne peuvent pas envoyer d'en-tête, et une URL signée porte sa propre permission |
 | `/meta/v1` | meta | clé `service_role` seulement, sans jeton utilisateur : 403 sinon |
 
 Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en `/token`. `GET /healthz` répond sans clé.
@@ -22,7 +22,7 @@ Le préfixe est retiré avant transmission : `/auth/v1/token` arrive sur auth en
 1. **CORS** : les preflights sont traités directement, sans clé.
 2. **Routage** : le chemin est normalisé (`.` et `..`), puis associé à un préfixe ; sinon 404 `not_found`.
 3. **Limitation de débit** par adresse IP (token bucket) ; au-delà, 429 `rate_limited` avec `Retry-After`.
-4. **Clé API** dans l'en-tête `apikey` (sauf lecture publique, voir Routes, où aucun jeton n'est vérifié ni transmis) : clé `anon` (clients publics) ou `service_role` (serveurs de confiance) ; sinon 401 `invalid_api_key`.
+4. **Clé API** dans l'en-tête `apikey` (sauf routes sans clé, voir Routes, où aucun jeton n'est vérifié ni transmis) : clé `anon` (clients publics) ou `service_role` (serveurs de confiance) ; sinon 401 `invalid_api_key`.
 5. **Jeton utilisateur** : un `Authorization: Bearer` différent de la clé API est vérifié comme access token de baseveo-auth : signature hybride ML-DSA-65 + Ed25519 (décision 0015), avec l'une des clés de `JWT_PUBLIC_KEYS` ; invalide, 401 `invalid_token`. Le gateway n'a que des clés publiques : il ne peut pas forger de jeton.
 6. **Rôle exigé** : une route réservée (`/meta/v1`) refuse tout autre rôle que `service_role`, 403 `forbidden`.
 7. **Transmission** au service avec `X-Baseveo-Role` (`anon`, `service_role` ou `authenticated`) et, pour un utilisateur connecté, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` et `X-Baseveo-App-Metadata` (les objets `user_metadata` et `app_metadata` du jeton, en JSON compact, décision 0018). Les en-têtes `X-Baseveo-*` envoyés par le client sont supprimés, ainsi que `apikey`. Chaque requête porte aussi le secret du service dans `X-Baseveo-Gateway-Secret` : le service refuse toute requête qui ne l'a pas (`baseveo-go/gatewayauth`). Service injoignable : 502 `upstream_unavailable`.

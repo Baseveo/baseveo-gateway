@@ -60,6 +60,10 @@ type Route struct {
 	// requests need no API key, for links, <img> tags and browser redirects that cannot send
 	// headers. Such reads always run as anon.
 	KeylessReadPrefixes []string
+	// KeylessUploadPrefixes are full paths, prefix included, at or under which PUT requests need
+	// no API key, for uploads that carry their own permission, such as a signed upload URL. They
+	// run as anon too.
+	KeylessUploadPrefixes []string
 	// RequiredRole, when set, is the only caller role let through, for admin services such as
 	// meta. A user token turns the caller into authenticated, so it is refused there too.
 	RequiredRole string
@@ -149,8 +153,8 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	var callerRole, callerUserID string
 	var callerMetadata map[string]string
-	if presentedKey == "" && route.allowsKeylessRead(request.Method, cleanPath) {
-		// No token is checked or forwarded: the read runs as anon whatever the request carries.
+	if presentedKey == "" && route.allowsKeyless(request.Method, cleanPath) {
+		// No token is checked or forwarded: the request runs as anon whatever it carries.
 		callerRole = apikey.RoleAnon
 		request.Header.Del("Authorization")
 	} else {
@@ -270,11 +274,20 @@ func (route compiledRoute) isStrict(cleanPath string) bool {
 	return false
 }
 
-func (route compiledRoute) allowsKeylessRead(method, cleanPath string) bool {
-	if method != http.MethodGet && method != http.MethodHead {
+func (route compiledRoute) allowsKeyless(method, cleanPath string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return underAny(cleanPath, route.KeylessReadPrefixes)
+	case http.MethodPut:
+		return underAny(cleanPath, route.KeylessUploadPrefixes)
+	default:
 		return false
 	}
-	for _, prefix := range route.KeylessReadPrefixes {
+}
+
+// underAny reports whether cleanPath is one of prefixes or below one of them.
+func underAny(cleanPath string, prefixes []string) bool {
+	for _, prefix := range prefixes {
 		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") {
 			return true
 		}
