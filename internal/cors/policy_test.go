@@ -34,6 +34,17 @@ func TestAnswersPreflightFromAnAllowedOrigin(t *testing.T) {
 	assert.Contains(t, recorder.Header().Get("Access-Control-Allow-Headers"), "Apikey")
 }
 
+func TestBrowsersMayDescribeTheFilesTheyUpload(t *testing.T) {
+	policy := cors.NewPolicy([]string{"https://app.example.com"})
+	recorder := httptest.NewRecorder()
+
+	policy.Apply(recorder, request(t, http.MethodOptions, "https://app.example.com", true))
+
+	allowed := recorder.Header().Get("Access-Control-Allow-Headers")
+	assert.Contains(t, allowed, "Cache-Control")
+	assert.Contains(t, allowed, "X-Metadata")
+}
+
 func TestAnswersPreflightFromARefusedOriginWithoutCORSHeaders(t *testing.T) {
 	policy := cors.NewPolicy([]string{"https://app.example.com"})
 	recorder := httptest.NewRecorder()
