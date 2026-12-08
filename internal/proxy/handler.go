@@ -35,6 +35,9 @@ const (
 	// compact JSON, for row level security policies (decision 0018).
 	UserMetadataHeader = "X-Baseveo-User-Metadata"
 	AppMetadataHeader  = "X-Baseveo-App-Metadata"
+	// ClaimsHeader carries every claim of a user's token, in compact JSON, for baseveo.jwt(),
+	// baseveo.aal() and baseveo.is_anonymous() in policies (decision 0023).
+	ClaimsHeader = "X-Baseveo-Claims"
 	// SecretHeader carries the route's Secret, which shows the service the request comes
 	// from the gateway (baseveo-go/gatewayauth).
 	SecretHeader         = "X-Baseveo-Gateway-Secret" //nolint:gosec // G101: the name of a header, not a credential
@@ -215,11 +218,12 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	route.proxy.ServeHTTP(writer, request)
 }
 
-// metadataHeaders gives the metadata headers of a user's token, compacted so that no line
-// break of the JSON can reach a header. A token without metadata gives none.
+// metadataHeaders gives the metadata and claims headers of a user's token, compacted so that no
+// line break of the JSON can reach a header. A token without metadata gives no metadata header.
 func metadataHeaders(claims accesstoken.Claims) (map[string]string, error) {
 	headers := map[string]string{}
-	for name, value := range map[string]json.RawMessage{UserMetadataHeader: claims.UserMetadata, AppMetadataHeader: claims.AppMetadata} {
+	values := map[string]json.RawMessage{UserMetadataHeader: claims.UserMetadata, AppMetadataHeader: claims.AppMetadata, ClaimsHeader: claims.All}
+	for name, value := range values {
 		if len(value) == 0 || string(value) == "null" {
 			continue
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -37,6 +38,22 @@ type Claims struct {
 	UserMetadata json.RawMessage `json:"user_metadata"`
 	AppMetadata  json.RawMessage `json:"app_metadata"`
 	jwt.RegisteredClaims
+	// All is every claim of the token, as signed, for services to expose to row level security
+	// policies (decision 0023): a claim added later reaches them without a change here.
+	All json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads the known claims and keeps the whole payload in All.
+func (claims *Claims) UnmarshalJSON(payload []byte) error {
+	// plain has the fields of Claims but not this method, so decoding it does not recurse.
+	type plain Claims
+	var decoded plain
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		return err
+	}
+	*claims = Claims(decoded)
+	claims.All = slices.Clone(payload)
+	return nil
 }
 
 // Verifier checks access tokens against the public keys of baseveo-auth (decision 0015): the

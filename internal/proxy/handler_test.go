@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -166,6 +167,32 @@ func TestTheMetadataOfAUserTokenReachesTheService(t *testing.T) {
 	forwarded := transport.last(t)
 	assert.JSONEq(t, `{"name":"Zoé"}`, forwarded.Header.Get(proxy.UserMetadataHeader))
 	assert.JSONEq(t, `{"plan":"pro","providers":["email"]}`, forwarded.Header.Get(proxy.AppMetadataHeader))
+}
+
+func TestEveryClaimOfAUserTokenReachesTheService(t *testing.T) {
+	transport := &recordingTransport{}
+	token := userTokenWith(t, signingKey, now.Add(time.Hour), jwt.MapClaims{
+		"aal": "aal2", "is_anonymous": false, "amr": []map[string]any{{"method": "totp", "timestamp": 1}},
+	})
+
+	serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + token}))
+
+	forwarded := transport.last(t)
+	assert.JSONEq(t, `{
+		"sub": "user-1", "session_id": "session-1", "role": "authenticated", "iss": "`+jwtIssuer+`",
+		"aud": "`+accesstoken.Audience+`", "exp": `+strconv.FormatInt(now.Add(time.Hour).Unix(), 10)+`,
+		"aal": "aal2", "is_anonymous": false, "amr": [{"method": "totp", "timestamp": 1}]
+	}`, forwarded.Header.Get(proxy.ClaimsHeader))
+}
+
+func TestAClaimsHeaderSentByAClientNeverReachesTheService(t *testing.T) {
+	transport := &recordingTransport{}
+
+	serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{
+		"Apikey": anonKey, proxy.ClaimsHeader: `{"aal":"aal2"}`,
+	}))
+
+	assert.Empty(t, transport.last(t).Header.Values(proxy.ClaimsHeader))
 }
 
 func TestMetadataHeadersSentByAClientNeverReachTheService(t *testing.T) {
