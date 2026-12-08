@@ -8,7 +8,8 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 - `make lint`: golangci-lint v2, configured in `.golangci.yml`
 - `make check`: lint, tests and build, to run before handing in a change
 - CI (`.github/workflows/check.yml`, on every push to `main` and every pull request): lint and `make test build`
-- Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): amd64 and arm64 image pushed to `ghcr.io/baseveo/baseveo-gateway`, see `baseveo-docs/releasing.md`
+- DCO (`.github/workflows/dco.yml`, on every pull request): fails if a commit is not signed off by its own author; rules in `CONTRIBUTING.md` of `Baseveo/.github`
+- Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): amd64 and arm64 image pushed to `ghcr.io/baseveo/baseveo-gateway`
 
 ## Structure
 
