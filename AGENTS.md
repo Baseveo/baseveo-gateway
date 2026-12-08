@@ -1,29 +1,29 @@
 # baseveo-gateway
 
-Gateway Go de Baseveo, seul service exposé publiquement. Fonctionnement et configuration dans `README.md`.
+Baseveo's Go gateway, the only publicly exposed service. How it works and how to configure it in `README.md`.
 
-## Commandes
+## Commands
 
-- `make test` : tests unitaires (`go test -race ./...`), sans réseau
-- `make lint` : golangci-lint v2, configuration dans `.golangci.yml`
-- `make check` : lint, tests et compilation, à lancer avant de rendre une modification
-- CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint et `make test build`
-- Release (`.github/workflows/release.yml`, à chaque tag `v*.*.*`) : image amd64 et arm64 poussée sur `ghcr.io/baseveo/baseveo-gateway`, voir `baseveo-docs/releasing.md`
+- `make test`: unit tests (`go test -race ./...`), without network
+- `make lint`: golangci-lint v2, configured in `.golangci.yml`
+- `make check`: lint, tests and build, to run before handing in a change
+- CI (`.github/workflows/check.yml`, on every push to `main` and every pull request): lint and `make test build`
+- Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): amd64 and arm64 image pushed to `ghcr.io/baseveo/baseveo-gateway`, see `baseveo-docs/releasing.md`
 
 ## Structure
 
-- `internal/proxy` : le pipeline (CORS, routage, limite, clé, jeton, transmission) et les en-têtes d'identité
-- `internal/apikey` : reconnaissance des clés `anon` et `service_role`
-- `internal/accesstoken` : vérification des access tokens de baseveo-auth par les clés publiques, autour du paquet `accesstoken` de baseveo-go
-- `internal/ratelimit` : token bucket par client
-- `internal/cors` : politique CORS
-- `internal/config` : variables d'environnement
-- `cmd/gateway/main.go` : déclaration des routes et câblage
+- `internal/proxy`: the pipeline (CORS, routing, limit, key, token, forwarding) and the identity headers
+- `internal/apikey`: recognizing the `anon` and `service_role` keys
+- `internal/accesstoken`: verifying baseveo-auth access tokens with the public keys, around baseveo-go's `accesstoken` package
+- `internal/ratelimit`: token bucket per client
+- `internal/cors`: CORS policy
+- `internal/config`: environment variables
+- `cmd/gateway/main.go`: route declarations and wiring
 
 ## Conventions
 
-- Imports groupés stdlib, externes, puis `github.com/baseveo`.
-- Tests table-driven avec testify, Arrange-Act-Assert ; horloge injectée ; les services sont simulés par un `http.RoundTripper` dans `internal/proxy/handler_test.go`.
-- Ne jamais transmettre un en-tête `X-Baseveo-*` venant du client : les services s'y fient pour connaître l'appelant.
-- Chaque route envoie le secret de son seul service (`X-Baseveo-Gateway-Secret`), posé dans `Rewrite` sur la requête sortante, pour qu'un en-tête `Connection` ne puisse pas le retirer.
-- La signature des access tokens vit dans baseveo-go (`accesstoken`), vendorisé dans `vendor/` : après un nouveau tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
+- Imports grouped as stdlib, external, then `github.com/baseveo`.
+- Table-driven tests with testify, Arrange-Act-Assert; injected clock; services are simulated by an `http.RoundTripper` in `internal/proxy/handler_test.go`.
+- Never forward an `X-Baseveo-*` header coming from the client: services rely on them to know the caller.
+- Each route sends the secret of its own service only (`X-Baseveo-Gateway-Secret`), set in `Rewrite` on the outgoing request, so a `Connection` header cannot remove it.
+- Access token signing lives in baseveo-go (`accesstoken`), vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
