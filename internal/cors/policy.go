@@ -9,10 +9,12 @@ import (
 const (
 	allowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 	// Cache-Control and X-Metadata describe an uploaded file (storage, decision 0019), and
-	// X-Upsert lets an upload replace an existing one.
-	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range, Cache-Control, X-Metadata, X-Upsert"
+	// X-Upsert lets an upload replace an existing one. Accept-Profile and Content-Profile choose
+	// the schema of a rest request (decision 0021).
+	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range, Cache-Control, X-Metadata, X-Upsert, Accept-Profile, Content-Profile"
 	// X-Request-Id is proxy.RequestIDHeader: a browser app needs it to report a failure.
-	exposedHeaders = "Content-Range, Retry-After, X-Request-Id"
+	// Content-Profile names the schema rest served.
+	exposedHeaders = "Content-Range, Content-Profile, Retry-After, X-Request-Id"
 	// preflightMaxAge lets browsers reuse a preflight answer for ten minutes.
 	preflightMaxAge = "600"
 )

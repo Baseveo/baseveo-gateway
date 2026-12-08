@@ -54,6 +54,18 @@ func TestBrowsersMayAskToReplaceAnUploadedFile(t *testing.T) {
 	assert.Contains(t, recorder.Header().Get("Access-Control-Allow-Headers"), "X-Upsert")
 }
 
+func TestBrowsersMayChooseTheSchemaOfARestRequest(t *testing.T) {
+	policy := cors.NewPolicy([]string{"https://app.example.com"})
+	recorder := httptest.NewRecorder()
+
+	policy.Apply(recorder, request(t, http.MethodOptions, "https://app.example.com", true))
+
+	allowed := recorder.Header().Get("Access-Control-Allow-Headers")
+	assert.Contains(t, allowed, "Accept-Profile")
+	assert.Contains(t, allowed, "Content-Profile")
+	assert.Contains(t, recorder.Header().Get("Access-Control-Expose-Headers"), "Content-Profile")
+}
+
 func TestAnswersPreflightFromARefusedOriginWithoutCORSHeaders(t *testing.T) {
 	policy := cors.NewPolicy([]string{"https://app.example.com"})
 	recorder := httptest.NewRecorder()
