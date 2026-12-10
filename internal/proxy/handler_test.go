@@ -230,6 +230,10 @@ func TestRoutesEachPrefixToItsServiceWithoutThePrefix(t *testing.T) {
 		{name: "rest", target: "/rest/v1/todos?select=id", expectedHost: "rest:8002", expectedURI: "/todos?select=id"},
 		{name: "prefix alone", target: "/rest/v1", expectedHost: "rest:8002", expectedURI: "/"},
 		{name: "dot segments", target: "/rest/v1/./todos", expectedHost: "rest:8002", expectedURI: "/todos"},
+		// Each service's health probe, with its version, is published under its prefix.
+		{name: "auth health probe", target: "/auth/v1/healthz", expectedHost: "auth:8001", expectedURI: "/healthz"},
+		{name: "realtime health probe", target: "/realtime/v1/healthz", expectedHost: "realtime:8003", expectedURI: "/healthz"},
+		{name: "storage health probe", target: "/storage/v1/healthz", expectedHost: "storage:8004", expectedURI: "/healthz"},
 	}
 
 	for _, test := range tests {
