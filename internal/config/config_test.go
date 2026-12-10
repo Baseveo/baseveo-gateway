@@ -3,6 +3,7 @@ package config_test
 import (
 	"maps"
 	"math/rand/v2"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,6 +56,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Equal(t, 600, settings.RateLimitPerMinute)
 	assert.Equal(t, 30, settings.AuthRateLimitPerMinute)
 	assert.Empty(t, settings.CORSAllowedOrigins)
+	assert.Empty(t, settings.TrustedProxies)
 	assert.Equal(t, config.ServiceSecrets{
 		Auth:     requiredValues["AUTH_SERVICE_SECRET"],
 		Rest:     requiredValues["REST_SERVICE_SECRET"],
@@ -69,6 +71,18 @@ func TestLoadReadsCORSOriginsAsAList(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"http://localhost:5173", "https://app.example.com"}, settings.CORSAllowedOrigins)
+}
+
+func TestLoadReadsTrustedProxiesAsRangesOrAddresses(t *testing.T) {
+	settings, err := config.Load(environment(map[string]string{"TRUSTED_PROXIES": " 10.1.2.3/8 , 192.0.2.7, fd00::/8,2001:db8::1"}))
+
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("192.0.2.7/32"),
+		netip.MustParsePrefix("fd00::/8"),
+		netip.MustParsePrefix("2001:db8::1/128"),
+	}, settings.TrustedProxies)
 }
 
 func TestLoadReportsEveryProblem(t *testing.T) {
@@ -87,6 +101,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "same key twice", overrides: map[string]string{"SERVICE_ROLE_KEY": requiredValues["ANON_KEY"]}, expectedProblem: "must differ"},
 		{name: "upstream without scheme", overrides: map[string]string{"REST_URL": "rest:8002"}, expectedProblem: "REST_URL must be an http or https URL"},
 		{name: "non-numeric limit", overrides: map[string]string{"RATE_LIMIT_PER_MINUTE": "lots"}, expectedProblem: "RATE_LIMIT_PER_MINUTE"},
+		{name: "malformed trusted proxy", overrides: map[string]string{"TRUSTED_PROXIES": "10.0.0.0/8,proxy.internal"}, expectedProblem: `TRUSTED_PROXIES: "proxy.internal" is neither an IP address nor a CIDR range`},
+		{name: "trusted proxy with a zone", overrides: map[string]string{"TRUSTED_PROXIES": "fe80::1%eth0"}, expectedProblem: "TRUSTED_PROXIES"},
 		{name: "zero limit", overrides: map[string]string{"AUTH_RATE_LIMIT_PER_MINUTE": "0"}, expectedProblem: "AUTH_RATE_LIMIT_PER_MINUTE must be positive"},
 	}
 

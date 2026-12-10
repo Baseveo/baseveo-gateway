@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -601,4 +602,76 @@ func TestAdminRoutesLetOnlyTheServiceRoleThrough(t *testing.T) {
 			}
 		})
 	}
+}
+
+// keyRecorder is a rate limiter that allows everything and records the client keys it counts.
+type keyRecorder struct {
+	keys []string
+}
+
+func (recorder *keyRecorder) Allow(key string) (bool, time.Duration) {
+	recorder.keys = append(recorder.keys, key)
+	return true, 0
+}
+
+func TestRateLimitCountsTheClientBehindATrustedProxy(t *testing.T) {
+	trustedProxies := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	tests := []struct {
+		name         string
+		remoteAddr   string
+		forwardedFor []string
+		expectedKey  string
+	}{
+		{name: "direct client", remoteAddr: "203.0.113.5:4242", expectedKey: "203.0.113.5"},
+		{name: "forged header from an untrusted peer", remoteAddr: "203.0.113.5:4242", forwardedFor: []string{"198.51.100.1"}, expectedKey: "203.0.113.5"},
+		{name: "trusted proxy", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"198.51.100.1"}, expectedKey: "198.51.100.1"},
+		{name: "forged entry left of the proxy's", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"192.0.2.66, 198.51.100.1"}, expectedKey: "198.51.100.1"},
+		{name: "chain of trusted proxies", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"192.0.2.66, 198.51.100.1, 10.0.0.9"}, expectedKey: "198.51.100.1"},
+		{name: "one header line per proxy", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"192.0.2.66", "198.51.100.1", "10.0.0.9"}, expectedKey: "198.51.100.1"},
+		{name: "entry with a port", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"198.51.100.1:5555"}, expectedKey: "198.51.100.1"},
+		{name: "IPv6 client", remoteAddr: "[fd00::2]:4242", forwardedFor: []string{"2001:db8::7"}, expectedKey: "2001:db8::7"},
+		{name: "IPv4-mapped client", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"::ffff:198.51.100.1"}, expectedKey: "198.51.100.1"},
+		{name: "trusted proxy without header", remoteAddr: "10.0.0.2:4242", expectedKey: "10.0.0.2"},
+		{name: "only trusted entries", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"10.0.0.8, 10.0.0.9"}, expectedKey: "10.0.0.8"},
+		{name: "unreadable entry stops the walk", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"198.51.100.1, unknown"}, expectedKey: "10.0.0.2"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			limiter := &keyRecorder{}
+			gateway := proxy.New(proxy.Dependencies{
+				Routes:         []proxy.Route{{Prefix: "/rest/v1", Upstream: upstream("rest:8002"), Secret: restSecret}},
+				APIKeys:        apikey.NewKeys(anonKey, serviceRoleKey),
+				Limiter:        limiter,
+				StrictLimiter:  limiter,
+				CORS:           cors.NewPolicy(nil),
+				TrustedProxies: trustedProxies,
+				Transport:      &recordingTransport{},
+			})
+			request := newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey})
+			request.RemoteAddr = test.remoteAddr
+			for _, line := range test.forwardedFor {
+				request.Header.Add("X-Forwarded-For", line)
+			}
+
+			recorder := serve(gateway, request)
+
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Equal(t, []string{test.expectedKey}, limiter.keys)
+		})
+	}
+}
+
+func TestWithoutTrustedProxiesTheHeaderIsIgnored(t *testing.T) {
+	transport := &recordingTransport{}
+	gateway := newGateway(transport)
+	for range strictLimit {
+		request := newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey})
+		serve(gateway, request)
+	}
+
+	request := newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey, "X-Forwarded-For": "198.51.100.1"})
+	recorder := serve(gateway, request)
+
+	assert.Equal(t, http.StatusTooManyRequests, recorder.Code)
 }

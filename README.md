@@ -52,12 +52,22 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `AUTH_SERVICE_SECRET`, `REST_SERVICE_SECRET`, `REALTIME_SERVICE_SECRET`, `STORAGE_SERVICE_SECRET`, `META_SERVICE_SECRET` | required, at least 32 bytes, all different from each other and from the keys | Secret sent to each service; each one only knows its own (that service's `GATEWAY_SECRET`) |
 | `JWT_ISSUER` | `baseveo-auth` | Expected `iss` claim |
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Internal addresses of the services |
-| `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per IP |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per client IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on sign-in and sign-up |
+| `TRUSTED_PROXIES` | none | Reverse proxies in front of the gateway, as IP addresses or CIDR ranges, comma-separated (`172.16.0.0/12,fd00::/8`); see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
 | `PORT` | `8000` | Listening port |
 
 Generating a key: `openssl rand -base64 48`.
+
+## Behind a reverse proxy
+
+The rate limit counts requests per client address. By default that is the TCP peer address and `X-Forwarded-For` is ignored, since any client can send it. Behind a reverse proxy that terminates TLS, the peer is always the proxy, so every client would share one counter: list the proxy in `TRUSTED_PROXIES`.
+
+For a request whose peer is in `TRUSTED_PROXIES`, the gateway reads `X-Forwarded-For` from right to left, skips every trusted address, and counts the request against the first one that is not trusted. Entries to the left of it were written by the client and are never read. Only `X-Forwarded-For` is read, not `Forwarded`: the proxy must append the client address to it, which Caddy, Traefik, nginx (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`) and HAProxy (`option forwardfor`) do.
+
+- List only addresses that only your proxies can use, such as the Compose network's range when the gateway's port is not published elsewhere. A peer in that list can make the gateway count its requests against any address.
+- Leave it empty when clients reach the gateway directly.
 
 ## Running
 
@@ -75,7 +85,6 @@ Runs golangci-lint, the tests (with the race detector) then the build. The proxy
 
 ## Known limitations
 
-- The rate limit is counted per client TCP address. Behind a load balancer, all clients share its address; `X-Forwarded-For` will have to be read from a list of trusted proxies.
 - Counters live in memory: with several gateway instances, each applies its own limit.
 - The gateway's tests check `/realtime/v1`'s route and key parameter, not the WebSocket upgrade: that is only checked end to end, against the local stack (`baseveo-js` integration tests).
 

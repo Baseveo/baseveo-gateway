@@ -76,11 +76,12 @@ func run() error {
 			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"}},
 			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole},
 		},
-		APIKeys:       apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
-		AccessTokens:  accessTokens,
-		Limiter:       limiter,
-		StrictLimiter: strictLimiter,
-		CORS:          cors.NewPolicy(settings.CORSAllowedOrigins),
+		APIKeys:        apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
+		AccessTokens:   accessTokens,
+		Limiter:        limiter,
+		StrictLimiter:  strictLimiter,
+		CORS:           cors.NewPolicy(settings.CORSAllowedOrigins),
+		TrustedProxies: settings.TrustedProxies,
 	})
 
 	router := http.NewServeMux()
