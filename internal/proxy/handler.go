@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
@@ -95,6 +95,10 @@ type Dependencies struct {
 	Limiter       RateLimiter
 	StrictLimiter RateLimiter
 	CORS          cors.Policy
+	// TrustedProxies are the reverse proxies in front of the gateway. A request from one of them
+	// is counted against the client address it gives in X-Forwarded-For; any other request is
+	// counted against its TCP peer address, whatever headers it carries.
+	TrustedProxies []netip.Prefix
 	// Transport sends requests to the services; nil means http.DefaultTransport.
 	Transport http.RoundTripper
 }
@@ -146,7 +150,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if route.isStrict(cleanPath) {
 		limiter, reason, attempts = handler.dependencies.StrictLimiter, "sign_in_limit", "sign-in attempts"
 	}
-	if allowed, retryAfter := limiter.Allow(clientIP(request)); !allowed {
+	if allowed, retryAfter := limiter.Allow(clientIP(request, handler.dependencies.TrustedProxies)); !allowed {
 		seconds := strconv.Itoa(int(math.Ceil(retryAfter.Seconds())))
 		writer.Header().Set("Retry-After", seconds)
 		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
@@ -344,14 +348,4 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 			httperror.Write(writer, http.StatusBadGateway, httperror.Response{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})
 		},
 	}
-}
-
-// clientIP uses the TCP peer address only: X-Forwarded-For is set by the client and could be
-// forged to dodge the rate limit.
-func clientIP(request *http.Request) string {
-	host, _, err := net.SplitHostPort(request.RemoteAddr)
-	if err != nil {
-		return request.RemoteAddr
-	}
-	return host
 }

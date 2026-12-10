@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -46,6 +47,8 @@ type Config struct {
 	AuthRateLimitPerMinute int
 	CORSAllowedOrigins     []string
 	ServiceSecrets         ServiceSecrets
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header the rate limit reads.
+	TrustedProxies []netip.Prefix
 }
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
@@ -90,6 +93,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	settings.RateLimitPerMinute, err = positiveIntegerOr(lookup, "RATE_LIMIT_PER_MINUTE", 600)
 	collect(err)
 	settings.AuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "AUTH_RATE_LIMIT_PER_MINUTE", 30)
+	collect(err)
+	settings.TrustedProxies, err = prefixes(lookup, "TRUSTED_PROXIES")
 	collect(err)
 
 	secrets := []namedSecret{
@@ -159,6 +164,23 @@ func positiveIntegerOr(lookup func(string) (string, bool), name string, fallback
 	}
 	if parsed <= 0 {
 		return 0, fmt.Errorf("%s must be positive", name)
+	}
+	return parsed, nil
+}
+
+// prefixes reads a comma-separated list of CIDR ranges or single addresses.
+func prefixes(lookup func(string) (string, bool), name string) ([]netip.Prefix, error) {
+	var parsed []netip.Prefix
+	for _, item := range splitList(valueOr(lookup, name, "")) {
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			address, addressErr := netip.ParseAddr(item)
+			if addressErr != nil || address.Zone() != "" {
+				return nil, fmt.Errorf("%s: %q is neither an IP address nor a CIDR range", name, item)
+			}
+			prefix = netip.PrefixFrom(address.Unmap(), address.Unmap().BitLen())
+		}
+		parsed = append(parsed, prefix.Masked())
 	}
 	return parsed, nil
 }
