@@ -8,7 +8,7 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 
 | Public prefix | Service | Notes |
 | --- | --- | --- |
-| `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover` and `resend` have a strict rate limit; `GET /auth/v1/authorize` and `GET /auth/v1/callback` (OAuth redirects) as well as `GET /auth/v1/.well-known/jwks.json` (token public keys) need no API key and run as `anon` |
+| `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover` and `resend` have a strict rate limit; `GET /auth/v1/authorize`, `GET /auth/v1/callback` and `POST /auth/v1/callback` (OAuth redirects; Apple posts a form) as well as `GET /auth/v1/.well-known/jwks.json` (token public keys) need no API key and run as `anon` |
 | `/rest/v1` | rest | |
 | `/realtime/v1` | realtime | also accepts the key as a `?apikey=` parameter, since browsers cannot set a header on a WebSocket |
 | `/storage/v1` | storage | `GET` and `HEAD` under `/storage/v1/public/` and `/storage/v1/sign/`, and `PUT` under `/storage/v1/upload/sign/`, go through without a key, as `anon`: links and `<img>` cannot send headers, and a signed URL carries its own permission |

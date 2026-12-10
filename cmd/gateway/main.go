@@ -64,6 +64,8 @@ func run() error {
 				// OAuth redirects come from the browser, which cannot add an apikey header. The
 				// JWKS holds only public keys, fetched by JWT libraries that send no apikey either.
 				KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback", "/auth/v1/.well-known/jwks.json"},
+				// Apple sends the browser back to the callback with a form POST.
+				KeylessFormPostPaths: []string{"/auth/v1/callback"},
 			},
 			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest},
 			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true},

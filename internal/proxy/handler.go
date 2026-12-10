@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,10 @@ type Route struct {
 	// no API key, for uploads that carry their own permission, such as a signed upload URL. They
 	// run as anon too.
 	KeylessUploadPrefixes []string
+	// KeylessFormPostPaths are full paths, prefix included, where POST requests need no API key:
+	// exactly these paths, nothing below them. They are for OAuth providers that send the browser
+	// back with a form POST, such as Apple. They run as anon too.
+	KeylessFormPostPaths []string
 	// RequiredRole, when set, is the only caller role let through, for admin services such as
 	// meta. A user token turns the caller into authenticated, so it is refused there too.
 	RequiredRole string
@@ -284,6 +289,8 @@ func (route compiledRoute) allowsKeyless(method, cleanPath string) bool {
 		return underAny(cleanPath, route.KeylessReadPrefixes)
 	case http.MethodPut:
 		return underAny(cleanPath, route.KeylessUploadPrefixes)
+	case http.MethodPost:
+		return slices.Contains(route.KeylessFormPostPaths, cleanPath)
 	default:
 		return false
 	}
