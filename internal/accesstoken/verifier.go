@@ -33,13 +33,13 @@ type Claims struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	SessionID string `json:"session_id"`
-	// UserMetadata and AppMetadata are JSON objects (decision 0018), absent from tokens issued
+	// UserMetadata and AppMetadata are JSON objects, absent from tokens issued
 	// before them. They stay raw: the gateway passes them on without reading them.
 	UserMetadata json.RawMessage `json:"user_metadata"`
 	AppMetadata  json.RawMessage `json:"app_metadata"`
 	jwt.RegisteredClaims
 	// All is every claim of the token, as signed, for services to expose to row level security
-	// policies (decision 0023): a claim added later reaches them without a change here.
+	// policies: a claim added later reaches them without a change here.
 	All json.RawMessage `json:"-"`
 }
 
@@ -56,7 +56,7 @@ func (claims *Claims) UnmarshalJSON(payload []byte) error {
 	return nil
 }
 
-// Verifier checks access tokens against the public keys of baseveo-auth (decision 0015): the
+// Verifier checks access tokens against the public keys of baseveo-auth: the
 // gateway can verify tokens but holds nothing that could forge one.
 type Verifier struct {
 	verifier *basetoken.Verifier

@@ -8,9 +8,9 @@ import (
 
 const (
 	allowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-	// Cache-Control and X-Metadata describe an uploaded file (storage, decision 0019), and
+	// Cache-Control and X-Metadata describe an uploaded file (storage), and
 	// X-Upsert lets an upload replace an existing one. Accept-Profile and Content-Profile choose
-	// the schema of a rest request (decision 0021).
+	// the schema of a rest request.
 	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range, Cache-Control, X-Metadata, X-Upsert, Accept-Profile, Content-Profile"
 	// X-Request-Id is proxy.RequestIDHeader: a browser app needs it to report a failure.
 	// Content-Profile names the schema rest served.

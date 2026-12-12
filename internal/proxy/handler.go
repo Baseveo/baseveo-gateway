@@ -33,11 +33,11 @@ const (
 	RoleHeader   = "X-Baseveo-Role"
 	UserIDHeader = "X-Baseveo-User-Id"
 	// UserMetadataHeader and AppMetadataHeader carry the metadata objects of a user's token, in
-	// compact JSON, for row level security policies (decision 0018).
+	// compact JSON, for row level security policies.
 	UserMetadataHeader = "X-Baseveo-User-Metadata"
 	AppMetadataHeader  = "X-Baseveo-App-Metadata"
 	// ClaimsHeader carries every claim of a user's token, in compact JSON, for baseveo.jwt(),
-	// baseveo.aal() and baseveo.is_anonymous() in policies (decision 0023).
+	// baseveo.aal() and baseveo.is_anonymous() in policies.
 	ClaimsHeader = "X-Baseveo-Claims"
 	// SecretHeader carries the route's Secret, which shows the service the request comes
 	// from the gateway (baseveo-go/gatewayauth).
