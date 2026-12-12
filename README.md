@@ -10,7 +10,7 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 | --- | --- | --- |
 | `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover` and `resend` have a strict rate limit; `GET /auth/v1/authorize`, `GET /auth/v1/callback` and `POST /auth/v1/callback` (OAuth redirects; Apple posts a form) as well as `GET /auth/v1/.well-known/jwks.json` (token public keys) need no API key and run as `anon` |
 | `/rest/v1` | rest | |
-| `/realtime/v1` | realtime | also accepts the key as a `?apikey=` parameter, since browsers cannot set a header on a WebSocket |
+| `/realtime/v1` | realtime | also accepts the `anon` key as a `?apikey=` parameter, since browsers cannot set a header on a WebSocket; the `service_role` key goes in the header only (see API key below) |
 | `/storage/v1` | storage | `GET` and `HEAD` under `/storage/v1/public/` and `/storage/v1/sign/`, and `PUT` under `/storage/v1/upload/sign/`, go through without a key, as `anon`: links and `<img>` cannot send headers, and a signed URL carries its own permission |
 | `/meta/v1` | meta | `service_role` key only, without a user token: 403 otherwise |
 
@@ -22,7 +22,7 @@ The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/toke
 1. **CORS**: preflights are handled directly, without a key.
 2. **Routing**: the path is normalized (`.` and `..`), then matched to a prefix; otherwise 404 `not_found`.
 3. **Rate limiting** per IP address (token bucket); beyond it, 429 `rate_limited` with `Retry-After`.
-4. **API key** in the `apikey` header (except on keyless routes, see Routes, where no token is verified or forwarded): `anon` key (public clients) or `service_role` (trusted servers); otherwise 401 `invalid_api_key`.
+4. **API key** in the `apikey` header (except on keyless routes, see Routes, where no token is verified or forwarded): `anon` key (public clients) or `service_role` (trusted servers); otherwise 401 `invalid_api_key`. The `service_role` key is refused in a `?apikey=` parameter on every route, even next to a header, with 401 `invalid_api_key` and reason `key_not_allowed_in_query`, and the request is not forwarded: proxy and CDN access logs record URLs, and this key bypasses row-level security. Server code sets the header on the WebSocket handshake instead.
 5. **User token**: an `Authorization: Bearer` that differs from the API key is verified as a baseveo-auth access token: hybrid ML-DSA-65 + Ed25519 signature, with one of the keys in `JWT_PUBLIC_KEYS`; if invalid, 401 `invalid_token`. The gateway only has public keys: it cannot forge a token.
 6. **Required role**: a restricted route (`/meta/v1`) refuses any role other than `service_role`, 403 `forbidden`.
 7. **Forwarding** to the service with `X-Baseveo-Role` (`anon`, `service_role` or `authenticated`) and, for a signed-in user, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` and `X-Baseveo-App-Metadata` (the token's `user_metadata` and `app_metadata` objects, as compact JSON), and `X-Baseveo-Claims` (all of the token's claims, as compact JSON). `X-Baseveo-*` headers sent by the client are removed, as is `apikey`. Each request also carries the service's secret in `X-Baseveo-Gateway-Secret`: the service refuses any request without it (`baseveo-go/gatewayauth`). Service unreachable: 502 `upstream_unavailable`.
@@ -35,7 +35,7 @@ Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` 
 | --- | --- | --- | --- |
 | 404 | `not_found` | `unknown_service` | `expected` lists the services' prefixes |
 | 429 | `rate_limited` | `request_limit`, or `sign_in_limit` on strictly limited routes | `Retry-After`, and the delay in the message |
-| 401 | `invalid_api_key` | `missing_api_key` (absent, or in the URL of a route that only reads it from the header), `unknown_api_key` | `parameter` is `apikey` |
+| 401 | `invalid_api_key` | `missing_api_key` (absent, or in the URL of a route that only reads it from the header), `unknown_api_key`, `key_not_allowed_in_query` (`service_role` key in the URL: send it in the `apikey` header) | `parameter` is `apikey` |
 | 401 | `invalid_token` | `token_expired` (genuine but expired token: refresh the session), `invalid_token` | `WWW-Authenticate: Bearer error="invalid_token"` |
 | 403 | `forbidden` | `role_not_allowed` | `expected` gives the required role |
 | 502 | `upstream_unavailable` | | the message names the service's prefix |

@@ -56,6 +56,7 @@ type Route struct {
 	// Secret is sent to the service with every request; the service refuses requests without it.
 	Secret string
 	// AcceptsAPIKeyInQuery is for WebSocket clients: browsers cannot set headers on the handshake.
+	// Only the anon key is accepted there.
 	AcceptsAPIKeyInQuery bool
 	// StrictPaths are full paths, prefix included, limited by the strict limiter instead of the
 	// general one, for endpoints attackers hammer such as password sign-in.
@@ -155,6 +156,17 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writer.Header().Set("Retry-After", seconds)
 		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
 			Error: "rate_limited", Reason: reason, Message: "too many " + attempts + " from this address, retry in " + seconds + " seconds",
+		})
+		return
+	}
+
+	// Proxy and CDN access logs record URLs, so the service_role key, which
+	// bypasses row-level security, is refused in the query on every route, even when a header
+	// carries a key too. Only the public anon key may travel there.
+	if role, valid := handler.dependencies.APIKeys.Identify(request.URL.Query().Get("apikey")); valid && role == apikey.RoleServiceRole {
+		httperror.Write(writer, http.StatusUnauthorized, httperror.Response{
+			Error: "invalid_api_key", Reason: "key_not_allowed_in_query", Parameter: "apikey",
+			Message: "the service_role key must not be sent in the URL, where logs record it: send it in the apikey header",
 		})
 		return
 	}

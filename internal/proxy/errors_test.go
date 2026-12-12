@@ -74,6 +74,33 @@ func TestAPIKeyErrorsSayWhetherTheKeyIsMissingOrUnknown(t *testing.T) {
 	}
 }
 
+func TestServiceRoleKeyInTheQueryIsRefusedAndNotForwarded(t *testing.T) {
+	tests := []struct {
+		name    string
+		target  string
+		headers map[string]string
+	}{
+		{name: "realtime, query only", target: "/realtime/v1/websocket?apikey=" + serviceRoleKey, headers: map[string]string{}},
+		{name: "realtime, anon key in the header", target: "/realtime/v1/websocket?apikey=" + serviceRoleKey, headers: map[string]string{"Apikey": anonKey}},
+		{name: "header-only route, same key in the header", target: "/rest/v1/todos?apikey=" + serviceRoleKey, headers: map[string]string{"Apikey": serviceRoleKey}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			transport := &recordingTransport{}
+
+			recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, test.target, test.headers))
+
+			assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+			assert.Equal(t, detailedError{
+				Error: "invalid_api_key", Reason: "key_not_allowed_in_query",
+				Message: "the service_role key must not be sent in the URL, where logs record it: send it in the apikey header", Parameter: "apikey",
+			}, decodeError(t, recorder))
+			assert.Zero(t, transport.count())
+		})
+	}
+}
+
 func TestTokenErrorsSayWhetherToRefreshTheSession(t *testing.T) {
 	tests := []struct {
 		name           string

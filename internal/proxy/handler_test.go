@@ -414,6 +414,16 @@ func TestRealtimeAcceptsTheAPIKeyInTheQueryAndDoesNotForwardIt(t *testing.T) {
 	assert.Equal(t, "/websocket?vsn=1", transport.last(t).URL.RequestURI())
 }
 
+func TestRealtimeAcceptsTheServiceRoleKeyInTheHeader(t *testing.T) {
+	transport := &recordingTransport{}
+	request := newRequest(t, http.MethodGet, "/realtime/v1/websocket?vsn=1", map[string]string{"Apikey": serviceRoleKey})
+
+	recorder := serve(newGateway(transport), request)
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, "service_role", transport.last(t).Header.Get("X-Baseveo-Role"))
+}
+
 func TestStrictPathsAreLimitedSooner(t *testing.T) {
 	transport := &recordingTransport{}
 	gateway := newGateway(transport)
