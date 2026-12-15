@@ -1,11 +1,14 @@
 package proxy_test
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -764,4 +767,76 @@ func TestWithoutTrustedProxiesTheHeaderIsIgnored(t *testing.T) {
 	recorder := serve(gateway, request)
 
 	assert.Equal(t, http.StatusTooManyRequests, recorder.Code)
+}
+
+// bodyReadingTransport reads the whole request body before answering, as a service does, and
+// waits delay before it answers. Like the real transport, it gives up when the request is
+// cancelled.
+type bodyReadingTransport struct {
+	delay time.Duration
+}
+
+func (transport bodyReadingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body != nil {
+		if _, err := io.ReadAll(request.Body); err != nil {
+			return nil, err
+		}
+	}
+	select {
+	case <-time.After(transport.delay):
+	case <-request.Context().Done():
+		return nil, request.Context().Err()
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
+}
+
+// startTimedGateway serves the rest route over a real loopback connection, which read
+// deadlines need, with the given body read timeout.
+func startTimedGateway(t *testing.T, bodyReadTimeout, upstreamDelay time.Duration) string {
+	t.Helper()
+	clock := func() time.Time { return now }
+	server := httptest.NewServer(proxy.New(proxy.Dependencies{
+		Routes:        []proxy.Route{{Prefix: "/rest/v1", Upstream: upstream("rest:8002"), Secret: restSecret, BodyReadTimeout: bodyReadTimeout}},
+		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
+		AccessTokens:  trustedKeys(clock),
+		Limiter:       ratelimit.New(1000, clock),
+		StrictLimiter: ratelimit.New(strictLimit, clock),
+		Transport:     bodyReadingTransport{delay: upstreamDelay},
+	}))
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().String()
+}
+
+func TestABodySentTooSlowlyIsRefusedWithRequestTimeout(t *testing.T) {
+	address := startTimedGateway(t, 100*time.Millisecond, 0)
+	connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = connection.Close() })
+
+	// Announce ten bytes and send two: the client stalls in the middle of its body.
+	_, err = io.WriteString(connection, "POST /rest/v1/rpc/echo HTTP/1.1\r\nHost: gateway\r\nApikey: "+anonKey+"\r\nContent-Length: 10\r\n\r\nab")
+	require.NoError(t, err)
+	require.NoError(t, connection.SetReadDeadline(time.Now().Add(5*time.Second)))
+	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = response.Body.Close() })
+	assert.Equal(t, http.StatusRequestTimeout, response.StatusCode)
+	var body detailedError
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
+	assert.Equal(t, "request_timeout", body.Error)
+	assert.Equal(t, "body_too_slow", body.Reason)
+}
+
+func TestASlowAnswerAfterACompleteBodyIsNotCutOff(t *testing.T) {
+	address := startTimedGateway(t, 100*time.Millisecond, 300*time.Millisecond)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+address+"/rest/v1/rpc/echo", strings.NewReader(`{"text":"hello"}`))
+	require.NoError(t, err)
+	request.Header.Set("Apikey", anonKey)
+
+	response, err := http.DefaultClient.Do(request)
+
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = response.Body.Close() })
+	assert.Equal(t, http.StatusOK, response.StatusCode)
 }
