@@ -27,8 +27,11 @@ var version = "dev"
 
 const (
 	readHeaderTimeout = 5 * time.Second
-	shutdownTimeout   = 10 * time.Second
-	sweepInterval     = time.Minute
+	// idleTimeout closes keep-alive connections that carry no request, so idle clients cannot
+	// pile up open connections.
+	idleTimeout     = 2 * time.Minute
+	shutdownTimeout = 10 * time.Second
+	sweepInterval   = time.Minute
 )
 
 func main() {
@@ -59,7 +62,7 @@ func run() error {
 	gateway := proxy.New(proxy.Dependencies{
 		Routes: []proxy.Route{
 			{
-				Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth,
+				Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth, BodyReadTimeout: settings.BodyReadTimeout,
 				// Endpoints that check passwords or codes, or that send emails.
 				StrictPaths: []string{
 					"/auth/v1/token", "/auth/v1/signup", "/auth/v1/verify",
@@ -73,10 +76,15 @@ func run() error {
 				// Apple sends the browser back to the callback with a form POST.
 				KeylessFormPostPaths: []string{"/auth/v1/callback"},
 			},
-			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest},
-			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true},
-			{Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"}},
-			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole},
+			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest, BodyReadTimeout: settings.BodyReadTimeout},
+			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true, BodyReadTimeout: settings.BodyReadTimeout},
+			{
+				Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage,
+				KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"},
+				// Longer, for large file uploads.
+				BodyReadTimeout: settings.StorageBodyReadTimeout,
+			},
+			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole, BodyReadTimeout: settings.BodyReadTimeout},
 		},
 		APIKeys:        apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
 		AccessTokens:   accessTokens,
@@ -97,6 +105,9 @@ func run() error {
 		Addr:              address,
 		Handler:           router,
 		ReadHeaderTimeout: readHeaderTimeout,
+		// No ReadTimeout for the whole request: each route sets its own body read limit, since
+		// storage uploads need far longer than the other services.
+		IdleTimeout: idleTimeout,
 	}
 
 	serverErrors := make(chan error, 1)

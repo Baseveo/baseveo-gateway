@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
@@ -55,6 +56,11 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	// IPv6RateLimitPrefixBits is the length of the network an IPv6 client is counted by.
 	IPv6RateLimitPrefixBits int
+	// BodyReadTimeout is how long a client may take to send a request body, on every route
+	// but storage.
+	BodyReadTimeout time.Duration
+	// StorageBodyReadTimeout is the same for storage, longer because it receives file uploads.
+	StorageBodyReadTimeout time.Duration
 }
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
@@ -107,6 +113,10 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if settings.IPv6RateLimitPrefixBits > 128 {
 		collect(errors.New("RATE_LIMIT_IPV6_PREFIX must be between 1 and 128"))
 	}
+	settings.BodyReadTimeout, err = positiveDurationOr(lookup, "BODY_READ_TIMEOUT", 30*time.Second)
+	collect(err)
+	settings.StorageBodyReadTimeout, err = positiveDurationOr(lookup, "STORAGE_BODY_READ_TIMEOUT", time.Hour)
+	collect(err)
 
 	secrets := []namedSecret{
 		{"AUTH_SERVICE_SECRET", settings.ServiceSecrets.Auth},
@@ -175,6 +185,21 @@ func positiveIntegerOr(lookup func(string) (string, bool), name string, fallback
 	parsed, err := strconv.Atoi(value)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive", name)
+	}
+	return parsed, nil
+}
+
+func positiveDurationOr(lookup func(string) (string, bool), name string, fallback time.Duration) (time.Duration, error) {
+	value := valueOr(lookup, name, "")
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w (write it like 30s, 10m or 1h)", name, err)
 	}
 	if parsed <= 0 {
 		return 0, fmt.Errorf("%s must be positive", name)

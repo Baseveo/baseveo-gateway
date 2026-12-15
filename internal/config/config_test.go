@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,6 +59,8 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Empty(t, settings.CORSAllowedOrigins)
 	assert.Empty(t, settings.TrustedProxies)
 	assert.Equal(t, 64, settings.IPv6RateLimitPrefixBits)
+	assert.Equal(t, 30*time.Second, settings.BodyReadTimeout)
+	assert.Equal(t, time.Hour, settings.StorageBodyReadTimeout)
 	assert.Equal(t, config.ServiceSecrets{
 		Auth:     requiredValues["AUTH_SERVICE_SECRET"],
 		Rest:     requiredValues["REST_SERVICE_SECRET"],
@@ -72,6 +75,14 @@ func TestLoadReadsTheIPv6PrefixOfTheRateLimit(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 56, settings.IPv6RateLimitPrefixBits)
+}
+
+func TestLoadReadsTheBodyReadTimeouts(t *testing.T) {
+	settings, err := config.Load(environment(map[string]string{"BODY_READ_TIMEOUT": "10s", "STORAGE_BODY_READ_TIMEOUT": "3h"}))
+
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Second, settings.BodyReadTimeout)
+	assert.Equal(t, 3*time.Hour, settings.StorageBodyReadTimeout)
 }
 
 func TestLoadReadsCORSOriginsAsAList(t *testing.T) {
@@ -114,6 +125,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "malformed trusted proxy", overrides: map[string]string{"TRUSTED_PROXIES": "10.0.0.0/8,proxy.internal"}, expectedProblem: `TRUSTED_PROXIES: "proxy.internal" is neither an IP address nor a CIDR range`},
 		{name: "trusted proxy with a zone", overrides: map[string]string{"TRUSTED_PROXIES": "fe80::1%eth0"}, expectedProblem: "TRUSTED_PROXIES"},
 		{name: "IPv6 prefix longer than an address", overrides: map[string]string{"RATE_LIMIT_IPV6_PREFIX": "129"}, expectedProblem: "RATE_LIMIT_IPV6_PREFIX must be between 1 and 128"},
+		{name: "body read timeout without a unit", overrides: map[string]string{"BODY_READ_TIMEOUT": "30"}, expectedProblem: "BODY_READ_TIMEOUT"},
+		{name: "zero storage body read timeout", overrides: map[string]string{"STORAGE_BODY_READ_TIMEOUT": "0s"}, expectedProblem: "STORAGE_BODY_READ_TIMEOUT must be positive"},
 		{name: "zero limit", overrides: map[string]string{"AUTH_RATE_LIMIT_PER_MINUTE": "0"}, expectedProblem: "AUTH_RATE_LIMIT_PER_MINUTE must be positive"},
 	}
 

@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -77,6 +78,11 @@ type Route struct {
 	// RequiredRole, when set, is the only caller role let through, for admin services such as
 	// meta. A user token turns the caller into authenticated, so it is refused there too.
 	RequiredRole string
+	// BodyReadTimeout is how long a client may take to send its request body, counted from the
+	// start of the request; a client that is slower gets 408 instead of holding a connection
+	// open. Zero means no limit. Requests without a body, WebSocket handshakes included, get no
+	// deadline, so a connection taken over for a WebSocket never carries one.
+	BodyReadTimeout time.Duration
 }
 
 // RateLimiter decides whether a client may send one more request.
@@ -155,6 +161,8 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		})
 		return
 	}
+
+	limitBodyReadTime(writer, request, route.BodyReadTimeout)
 
 	limiter, reason, attempts := handler.dependencies.Limiter, "request_limit", "requests"
 	if route.isStrict(cleanPath) {
@@ -384,6 +392,12 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 			return nil
 		},
 		ErrorHandler: func(writer http.ResponseWriter, request *http.Request, err error) {
+			if body, wrapped := request.Body.(*clientBody); wrapped && errors.Is(body.readError(), os.ErrDeadlineExceeded) {
+				httperror.Write(writer, http.StatusRequestTimeout, httperror.Response{
+					Error: "request_timeout", Reason: "body_too_slow", Message: "the request body did not arrive in the time allowed on " + route.Prefix,
+				})
+				return
+			}
 			slog.ErrorContext(request.Context(), "upstream request failed", "request_id", request.Header.Get(RequestIDHeader),
 				"upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)
 			httperror.Write(writer, http.StatusBadGateway, httperror.Response{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})

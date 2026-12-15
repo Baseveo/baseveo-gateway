@@ -27,6 +27,8 @@ The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/toke
 6. **Required role**: a restricted route (`/meta/v1`) refuses any role other than `service_role`, 403 `forbidden`.
 7. **Forwarding** to the service with `X-Baseveo-Role` (`anon`, `service_role` or `authenticated`) and, for a signed-in user, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` and `X-Baseveo-App-Metadata` (the token's `user_metadata` and `app_metadata` objects, as compact JSON), and `X-Baseveo-Claims` (all of the token's claims, as compact JSON). `X-Baseveo-*` headers sent by the client are removed, as is `apikey`. Each request also carries the service's secret in `X-Baseveo-Gateway-Secret`: the service refuses any request without it (`baseveo-go/gatewayauth`). Service unreachable: 502 `upstream_unavailable`.
 
+Connections: the request headers must arrive within 5 seconds, the body within `BODY_READ_TIMEOUT` (`STORAGE_BODY_READ_TIMEOUT` for storage), and an idle keep-alive connection is closed after 2 minutes.
+
 ## Errors
 
 Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` when they have a value. Every error response carries `X-Content-Type-Options: nosniff`.
@@ -38,6 +40,7 @@ Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` 
 | 401 | `invalid_api_key` | `missing_api_key` (absent, or in the URL of a route that only reads it from the header), `unknown_api_key`, `key_not_allowed_in_query` (`service_role` key in the URL: send it in the `apikey` header) | `parameter` is `apikey` |
 | 401 | `invalid_token` | `token_expired` (genuine but expired token: refresh the session), `invalid_token` | `WWW-Authenticate: Bearer error="invalid_token"` |
 | 403 | `forbidden` | `role_not_allowed` | `expected` gives the required role |
+| 408 | `request_timeout` | `body_too_slow` | the request body did not arrive within `BODY_READ_TIMEOUT` (`STORAGE_BODY_READ_TIMEOUT` on `/storage/v1`) |
 | 502 | `upstream_unavailable` | | the message names the service's prefix |
 
 A token's signature is checked before its expiry: a forged token never gets `token_expired`.
@@ -55,6 +58,8 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per client IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on the strictly limited routes: sign-in, sign-up, email codes and second factor codes |
 | `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 clients are counted by network: addresses that share their first this many bits (1 to 128) share one limit, since one subscriber usually holds a whole /64. IPv4 clients, also when they arrive as IPv4-mapped IPv6, are counted by address |
+| `BODY_READ_TIMEOUT` | `30s` | How long a client may take to send a request body, counted from the start of the request, on every route but storage; beyond it, 408 `request_timeout`. The answer itself has no time limit |
+| `STORAGE_BODY_READ_TIMEOUT` | `1h` | Same on `/storage/v1`, longer for file uploads: raise it if your users upload large files over slow links |
 | `TRUSTED_PROXIES` | none | Reverse proxies in front of the gateway, as IP addresses or CIDR ranges, comma-separated (`172.16.0.0/12,fd00::/8`); see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
 | `PORT` | `8000` | Listening port |
