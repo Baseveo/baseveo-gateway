@@ -85,7 +85,7 @@ func newGateway(transport *recordingTransport, allowedOrigins ...string) *proxy.
 	clock := func() time.Time { return now }
 	return proxy.New(proxy.Dependencies{
 		Routes: []proxy.Route{
-			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), Secret: authSecret, StrictPaths: []string{"/auth/v1/token"}, KeylessReadPrefixes: []string{"/auth/v1/authorize"}, KeylessFormPostPaths: []string{"/auth/v1/callback"}},
+			{Prefix: "/auth/v1", Upstream: upstream("auth:8001"), Secret: authSecret, StrictPaths: []string{"/auth/v1/token", "/auth/v1/factors/{id}/verify", "/auth/v1/recovery-codes/verify"}, KeylessReadPrefixes: []string{"/auth/v1/authorize"}, KeylessFormPostPaths: []string{"/auth/v1/callback"}},
 			{Prefix: "/rest/v1", Upstream: upstream("rest:8002"), Secret: restSecret},
 			{Prefix: "/realtime/v1", Upstream: upstream("realtime:8003"), Secret: realtimeSecret, AcceptsAPIKeyInQuery: true},
 			{Prefix: "/storage/v1", Upstream: upstream("storage:8004"), Secret: storageSecret, KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"}},
@@ -439,6 +439,34 @@ func TestStrictPathsAreLimitedSooner(t *testing.T) {
 	assert.Equal(t, "20", limited.Header().Get("Retry-After"))
 	assert.Equal(t, http.StatusTooManyRequests, dodging.Code)
 	assert.Equal(t, http.StatusOK, otherPath.Code)
+}
+
+func TestStrictPathPatternsMatchOneSegmentPerWildcard(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		limited bool
+	}{
+		{name: "factor verification", path: "/auth/v1/factors/0b6f0c2e-1d0a-4a51-9d6c-1f3e6a2b7c10/verify", limited: true},
+		{name: "factor verification through a dot segment", path: "/auth/v1/factors/abc/./verify", limited: true},
+		{name: "exact strict path", path: "/auth/v1/recovery-codes/verify", limited: true},
+		{name: "two segments in place of one", path: "/auth/v1/factors/abc/def/verify", limited: false},
+		{name: "empty segment in place of one", path: "/auth/v1/factors//verify", limited: false},
+		{name: "path that only starts like a strict one", path: "/auth/v1/factors/abc/verify/more", limited: false},
+		{name: "enrolment", path: "/auth/v1/factors", limited: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gateway := newGateway(&recordingTransport{})
+			for range strictLimit {
+				serve(gateway, newRequest(t, http.MethodPost, test.path, map[string]string{"Apikey": anonKey}))
+			}
+
+			recorder := serve(gateway, newRequest(t, http.MethodPost, test.path, map[string]string{"Apikey": anonKey}))
+
+			assert.Equal(t, test.limited, recorder.Code == http.StatusTooManyRequests, recorder.Body.String())
+		})
+	}
 }
 
 func TestReportsAnUnavailableServiceAsBadGateway(t *testing.T) {

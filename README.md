@@ -8,7 +8,7 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 
 | Public prefix | Service | Notes |
 | --- | --- | --- |
-| `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover` and `resend` have a strict rate limit; `GET /auth/v1/authorize`, `GET /auth/v1/callback` and `POST /auth/v1/callback` (OAuth redirects; Apple posts a form) as well as `GET /auth/v1/.well-known/jwks.json` (token public keys) need no API key and run as `anon` |
+| `/auth/v1` | auth | `/auth/v1/token`, `signup`, `verify`, `otp`, `recover`, `resend`, `factors/{id}/challenge`, `factors/{id}/verify` and `recovery-codes/verify` have a strict rate limit; `GET /auth/v1/authorize`, `GET /auth/v1/callback` and `POST /auth/v1/callback` (OAuth redirects; Apple posts a form) as well as `GET /auth/v1/.well-known/jwks.json` (token public keys) need no API key and run as `anon` |
 | `/rest/v1` | rest | |
 | `/realtime/v1` | realtime | also accepts the `anon` key as a `?apikey=` parameter, since browsers cannot set a header on a WebSocket; the `service_role` key goes in the header only (see API key below) |
 | `/storage/v1` | storage | `GET` and `HEAD` under `/storage/v1/public/` and `/storage/v1/sign/`, and `PUT` under `/storage/v1/upload/sign/`, go through without a key, as `anon`: links and `<img>` cannot send headers, and a signed URL carries its own permission |
@@ -53,7 +53,7 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `JWT_ISSUER` | `baseveo-auth` | Expected `iss` claim |
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Internal addresses of the services |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per client IP |
-| `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on sign-in and sign-up |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on the strictly limited routes: sign-in, sign-up, email codes and second factor codes |
 | `TRUSTED_PROXIES` | none | Reverse proxies in front of the gateway, as IP addresses or CIDR ranges, comma-separated (`172.16.0.0/12,fd00::/8`); see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
 | `PORT` | `8000` | Listening port |

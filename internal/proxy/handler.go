@@ -59,7 +59,8 @@ type Route struct {
 	// Only the anon key is accepted there.
 	AcceptsAPIKeyInQuery bool
 	// StrictPaths are full paths, prefix included, limited by the strict limiter instead of the
-	// general one, for endpoints attackers hammer such as password sign-in.
+	// general one, for endpoints attackers hammer such as password sign-in. A segment written
+	// {name} stands for any one non-empty segment, as in /auth/v1/factors/{id}/verify.
 	StrictPaths []string
 	// KeylessReadPrefixes are full paths, prefix included, at or under which GET and HEAD
 	// requests need no API key, for links, <img> tags and browser redirects that cannot send
@@ -292,11 +293,31 @@ func (handler *Handler) match(cleanPath string) (compiledRoute, bool) {
 
 func (route compiledRoute) isStrict(cleanPath string) bool {
 	for _, strictPath := range route.StrictPaths {
-		if cleanPath == strictPath {
+		if matchesPattern(cleanPath, strictPath) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchesPattern reports whether cleanPath has the segments of pattern, where a {name} segment
+// matches any one non-empty segment.
+func matchesPattern(cleanPath, pattern string) bool {
+	pathSegments := strings.Split(cleanPath, "/")
+	patternSegments := strings.Split(pattern, "/")
+	if len(pathSegments) != len(patternSegments) {
+		return false
+	}
+	for index, patternSegment := range patternSegments {
+		isWildcard := strings.HasPrefix(patternSegment, "{") && strings.HasSuffix(patternSegment, "}")
+		if isWildcard && pathSegments[index] != "" {
+			continue
+		}
+		if pathSegments[index] != patternSegment {
+			return false
+		}
+	}
+	return true
 }
 
 func (route compiledRoute) allowsKeyless(method, cleanPath string) bool {
