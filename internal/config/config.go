@@ -15,6 +15,10 @@ import (
 // minimumSecretBytes gives API keys and service secrets 256 bits, so they cannot be guessed.
 const minimumSecretBytes = 32
 
+// placeholderMarker is the word every example key and secret of Baseveo contains. A copied
+// example file must stop the gateway instead of serving with values published in baseveo-infra.
+const placeholderMarker = "change-me"
+
 // Upstreams are the internal addresses of the services behind the gateway.
 type Upstreams struct {
 	Auth     *url.URL
@@ -131,6 +135,9 @@ type namedSecret struct {
 func requireSecret(name, value string) error {
 	if len(value) < minimumSecretBytes {
 		return fmt.Errorf("%s must be at least %d bytes", name, minimumSecretBytes)
+	}
+	if strings.Contains(strings.ToLower(value), placeholderMarker) {
+		return fmt.Errorf("%s is an example value: generate one with openssl rand -base64 48", name)
 	}
 	return nil
 }

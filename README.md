@@ -58,6 +58,8 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
 | `PORT` | `8000` | Listening port |
 
+The gateway refuses to start when a key or a service secret contains `change-me`, in any case: those are the example values of `compose/.env.example`. Generate each one with `openssl rand -base64 48`.
+
 Generating a key: `openssl rand -base64 48`.
 
 ## Behind a reverse proxy
