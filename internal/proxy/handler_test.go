@@ -2,6 +2,7 @@ package proxy_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -667,7 +668,9 @@ func TestRateLimitCountsTheClientBehindATrustedProxy(t *testing.T) {
 		{name: "chain of trusted proxies", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"192.0.2.66, 198.51.100.1, 10.0.0.9"}, expectedKey: "198.51.100.1"},
 		{name: "one header line per proxy", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"192.0.2.66", "198.51.100.1", "10.0.0.9"}, expectedKey: "198.51.100.1"},
 		{name: "entry with a port", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"198.51.100.1:5555"}, expectedKey: "198.51.100.1"},
-		{name: "IPv6 client", remoteAddr: "[fd00::2]:4242", forwardedFor: []string{"2001:db8::7"}, expectedKey: "2001:db8::7"},
+		{name: "IPv6 client", remoteAddr: "[fd00::2]:4242", forwardedFor: []string{"2001:db8::7"}, expectedKey: "2001:db8::/64"},
+		{name: "direct IPv6 client", remoteAddr: "[2001:db8:0:1:aaaa:bbbb:cccc:dddd]:4242", expectedKey: "2001:db8:0:1::/64"},
+		{name: "direct IPv4-mapped client", remoteAddr: "[::ffff:203.0.113.5]:4242", expectedKey: "203.0.113.5"},
 		{name: "IPv4-mapped client", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"::ffff:198.51.100.1"}, expectedKey: "198.51.100.1"},
 		{name: "trusted proxy without header", remoteAddr: "10.0.0.2:4242", expectedKey: "10.0.0.2"},
 		{name: "only trusted entries", remoteAddr: "10.0.0.2:4242", forwardedFor: []string{"10.0.0.8, 10.0.0.9"}, expectedKey: "10.0.0.8"},
@@ -695,6 +698,55 @@ func TestRateLimitCountsTheClientBehindATrustedProxy(t *testing.T) {
 			recorder := serve(gateway, request)
 
 			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Equal(t, []string{test.expectedKey}, limiter.keys)
+		})
+	}
+}
+
+func TestTwoIPv6AddressesOfOneSlash64ShareALimit(t *testing.T) {
+	gateway := newGateway(&recordingTransport{})
+	for host := range strictLimit {
+		request := newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey})
+		request.RemoteAddr = fmt.Sprintf("[2001:db8:1:2::%x]:4242", host+1)
+		serve(gateway, request)
+	}
+	sameNetwork := newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey})
+	sameNetwork.RemoteAddr = "[2001:db8:1:2:ffff:ffff:ffff:ffff]:4242"
+	otherNetwork := newRequest(t, http.MethodPost, "/auth/v1/token", map[string]string{"Apikey": anonKey})
+	otherNetwork.RemoteAddr = "[2001:db8:1:3::1]:4242"
+
+	limited := serve(gateway, sameNetwork)
+	allowed := serve(gateway, otherNetwork)
+
+	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+	assert.Equal(t, http.StatusOK, allowed.Code)
+}
+
+func TestTheIPv6PrefixOfTheRateLimitIsConfigurable(t *testing.T) {
+	tests := []struct {
+		bits        int
+		expectedKey string
+	}{
+		{bits: 48, expectedKey: "2001:db8:1::/48"},
+		{bits: 128, expectedKey: "2001:db8:1:2::7/128"},
+	}
+	for _, test := range tests {
+		t.Run(strconv.Itoa(test.bits), func(t *testing.T) {
+			limiter := &keyRecorder{}
+			gateway := proxy.New(proxy.Dependencies{
+				Routes:                  []proxy.Route{{Prefix: "/rest/v1", Upstream: upstream("rest:8002"), Secret: restSecret}},
+				APIKeys:                 apikey.NewKeys(anonKey, serviceRoleKey),
+				Limiter:                 limiter,
+				StrictLimiter:           limiter,
+				CORS:                    cors.NewPolicy(nil),
+				IPv6RateLimitPrefixBits: test.bits,
+				Transport:               &recordingTransport{},
+			})
+			request := newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey})
+			request.RemoteAddr = "[2001:db8:1:2::7]:4242"
+
+			serve(gateway, request)
+
 			assert.Equal(t, []string{test.expectedKey}, limiter.keys)
 		})
 	}

@@ -84,6 +84,8 @@ func run() error {
 		StrictLimiter:  strictLimiter,
 		CORS:           cors.NewPolicy(settings.CORSAllowedOrigins),
 		TrustedProxies: settings.TrustedProxies,
+		// One subscriber usually holds a whole IPv6 network, so the limits count networks.
+		IPv6RateLimitPrefixBits: settings.IPv6RateLimitPrefixBits,
 	})
 
 	router := http.NewServeMux()

@@ -54,6 +54,7 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Internal addresses of the services |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per client IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on the strictly limited routes: sign-in, sign-up, email codes and second factor codes |
+| `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 clients are counted by network: addresses that share their first this many bits (1 to 128) share one limit, since one subscriber usually holds a whole /64. IPv4 clients, also when they arrive as IPv4-mapped IPv6, are counted by address |
 | `TRUSTED_PROXIES` | none | Reverse proxies in front of the gateway, as IP addresses or CIDR ranges, comma-separated (`172.16.0.0/12,fd00::/8`); see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
 | `PORT` | `8000` | Listening port |

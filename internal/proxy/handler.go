@@ -101,9 +101,17 @@ type Dependencies struct {
 	// is counted against the client address it gives in X-Forwarded-For; any other request is
 	// counted against its TCP peer address, whatever headers it carries.
 	TrustedProxies []netip.Prefix
+	// IPv6RateLimitPrefixBits is the length of the network an IPv6 client is counted by: one
+	// subscriber usually holds a whole /64, so counting single addresses would not bound them.
+	// Zero means DefaultIPv6RateLimitPrefixBits. IPv4 clients are counted by address.
+	IPv6RateLimitPrefixBits int
 	// Transport sends requests to the services; nil means http.DefaultTransport.
 	Transport http.RoundTripper
 }
+
+// DefaultIPv6RateLimitPrefixBits counts an IPv6 client by its /64, the usual assignment of one
+// subscriber.
+const DefaultIPv6RateLimitPrefixBits = 64
 
 // Handler is the gateway's HTTP entry point.
 type Handler struct {
@@ -152,7 +160,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if route.isStrict(cleanPath) {
 		limiter, reason, attempts = handler.dependencies.StrictLimiter, "sign_in_limit", "sign-in attempts"
 	}
-	if allowed, retryAfter := limiter.Allow(clientIP(request, handler.dependencies.TrustedProxies)); !allowed {
+	if allowed, retryAfter := limiter.Allow(handler.clientKey(request)); !allowed {
 		seconds := strconv.Itoa(int(math.Ceil(retryAfter.Seconds())))
 		writer.Header().Set("Retry-After", seconds)
 		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
