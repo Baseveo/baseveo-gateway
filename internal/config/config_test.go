@@ -95,6 +95,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "malformed public keys", overrides: map[string]string{"JWT_PUBLIC_KEYS": publicKey + ",not-a-key"}, expectedProblem: "JWT_PUBLIC_KEYS: key 2: invalid access token key"},
 		{name: "missing anon key", overrides: map[string]string{"ANON_KEY": ""}, expectedProblem: "ANON_KEY must be at least 32 bytes"},
 		{name: "missing service secret", overrides: map[string]string{"META_SERVICE_SECRET": ""}, expectedProblem: "META_SERVICE_SECRET must be at least 32 bytes"},
+		{name: "example anon key", overrides: map[string]string{"ANON_KEY": "change-me-to-a-public-key-of-at-least-32-bytes"}, expectedProblem: "ANON_KEY is an example value: generate one with openssl rand -base64 48"},
+		{name: "example service secret in capitals", overrides: map[string]string{"AUTH_SERVICE_SECRET": "CHANGE-ME-to-the-auth-service-secret-32-bytes"}, expectedProblem: "AUTH_SERVICE_SECRET is an example value"},
 		{name: "short service secret", overrides: map[string]string{"REST_SERVICE_SECRET": "short"}, expectedProblem: "REST_SERVICE_SECRET must be at least 32 bytes"},
 		{name: "two services with one secret", overrides: map[string]string{"REST_SERVICE_SECRET": requiredValues["META_SERVICE_SECRET"]}, expectedProblem: "REST_SERVICE_SECRET and META_SERVICE_SECRET must differ"},
 		{name: "service secret equal to an API key", overrides: map[string]string{"STORAGE_SERVICE_SECRET": requiredValues["ANON_KEY"]}, expectedProblem: "STORAGE_SERVICE_SECRET and ANON_KEY must differ"},
