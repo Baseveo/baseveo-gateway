@@ -53,6 +53,8 @@ type Config struct {
 	ServiceSecrets         ServiceSecrets
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header the rate limit reads.
 	TrustedProxies []netip.Prefix
+	// IPv6RateLimitPrefixBits is the length of the network an IPv6 client is counted by.
+	IPv6RateLimitPrefixBits int
 }
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
@@ -100,6 +102,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	collect(err)
 	settings.TrustedProxies, err = prefixes(lookup, "TRUSTED_PROXIES")
 	collect(err)
+	settings.IPv6RateLimitPrefixBits, err = positiveIntegerOr(lookup, "RATE_LIMIT_IPV6_PREFIX", 64)
+	collect(err)
+	if settings.IPv6RateLimitPrefixBits > 128 {
+		collect(errors.New("RATE_LIMIT_IPV6_PREFIX must be between 1 and 128"))
+	}
 
 	secrets := []namedSecret{
 		{"AUTH_SERVICE_SECRET", settings.ServiceSecrets.Auth},

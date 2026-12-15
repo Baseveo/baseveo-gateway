@@ -57,6 +57,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Equal(t, 30, settings.AuthRateLimitPerMinute)
 	assert.Empty(t, settings.CORSAllowedOrigins)
 	assert.Empty(t, settings.TrustedProxies)
+	assert.Equal(t, 64, settings.IPv6RateLimitPrefixBits)
 	assert.Equal(t, config.ServiceSecrets{
 		Auth:     requiredValues["AUTH_SERVICE_SECRET"],
 		Rest:     requiredValues["REST_SERVICE_SECRET"],
@@ -64,6 +65,13 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		Storage:  requiredValues["STORAGE_SERVICE_SECRET"],
 		Meta:     requiredValues["META_SERVICE_SECRET"],
 	}, settings.ServiceSecrets)
+}
+
+func TestLoadReadsTheIPv6PrefixOfTheRateLimit(t *testing.T) {
+	settings, err := config.Load(environment(map[string]string{"RATE_LIMIT_IPV6_PREFIX": "56"}))
+
+	require.NoError(t, err)
+	assert.Equal(t, 56, settings.IPv6RateLimitPrefixBits)
 }
 
 func TestLoadReadsCORSOriginsAsAList(t *testing.T) {
@@ -105,6 +113,7 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "non-numeric limit", overrides: map[string]string{"RATE_LIMIT_PER_MINUTE": "lots"}, expectedProblem: "RATE_LIMIT_PER_MINUTE"},
 		{name: "malformed trusted proxy", overrides: map[string]string{"TRUSTED_PROXIES": "10.0.0.0/8,proxy.internal"}, expectedProblem: `TRUSTED_PROXIES: "proxy.internal" is neither an IP address nor a CIDR range`},
 		{name: "trusted proxy with a zone", overrides: map[string]string{"TRUSTED_PROXIES": "fe80::1%eth0"}, expectedProblem: "TRUSTED_PROXIES"},
+		{name: "IPv6 prefix longer than an address", overrides: map[string]string{"RATE_LIMIT_IPV6_PREFIX": "129"}, expectedProblem: "RATE_LIMIT_IPV6_PREFIX must be between 1 and 128"},
 		{name: "zero limit", overrides: map[string]string{"AUTH_RATE_LIMIT_PER_MINUTE": "0"}, expectedProblem: "AUTH_RATE_LIMIT_PER_MINUTE must be positive"},
 	}
 

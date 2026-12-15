@@ -8,22 +8,41 @@ import (
 	"strings"
 )
 
+// clientKey gives what the rate limit counts the request by: the client's IPv4 address, or the
+// network of the configured length around its IPv6 address.
+func (handler *Handler) clientKey(request *http.Request) string {
+	client, valid := clientIP(request, handler.dependencies.TrustedProxies)
+	if !valid {
+		return peerHost(request)
+	}
+	if client.Is4() {
+		return client.String()
+	}
+	bits := handler.dependencies.IPv6RateLimitPrefixBits
+	if bits == 0 {
+		bits = DefaultIPv6RateLimitPrefixBits
+	}
+	network, err := client.Prefix(bits)
+	if err != nil {
+		// Only a length outside 0-128 gets here, which configuration refuses.
+		return client.String()
+	}
+	return network.String()
+}
+
 // clientIP gives the address the rate limit counts requests by. It is the TCP peer address,
 // unless the peer is one of trustedProxies: X-Forwarded-For is then read from the right, past
 // every trusted proxy, and the first address that is not one is the client. Entries further left
-// were written by the client and could be forged to dodge the limit, so they are never read.
-func clientIP(request *http.Request, trustedProxies []netip.Prefix) string {
-	host, _, err := net.SplitHostPort(request.RemoteAddr)
+// were written by the client and could be forged to dodge the limit, so they are never read. It
+// reports false when the peer address cannot be read.
+func clientIP(request *http.Request, trustedProxies []netip.Prefix) (netip.Addr, bool) {
+	peer, err := netip.ParseAddr(peerHost(request))
 	if err != nil {
-		host = request.RemoteAddr
-	}
-	peer, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
+		return netip.Addr{}, false
 	}
 	client := normalize(peer)
 	if !isTrusted(client, trustedProxies) {
-		return client.String()
+		return client, true
 	}
 
 	hops := forwardedFor(request.Header)
@@ -38,7 +57,16 @@ func clientIP(request *http.Request, trustedProxies []netip.Prefix) string {
 			break
 		}
 	}
-	return client.String()
+	return client, true
+}
+
+// peerHost is the TCP peer's address without its port.
+func peerHost(request *http.Request) string {
+	host, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err != nil {
+		return request.RemoteAddr
+	}
+	return host
 }
 
 // forwardedFor lists the entries of every X-Forwarded-For header, in order: a proxy may add a
