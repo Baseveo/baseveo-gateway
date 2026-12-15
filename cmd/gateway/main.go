@@ -64,6 +64,8 @@ func run() error {
 				StrictPaths: []string{
 					"/auth/v1/token", "/auth/v1/signup", "/auth/v1/verify",
 					"/auth/v1/otp", "/auth/v1/recover", "/auth/v1/resend",
+					"/auth/v1/factors/{id}/challenge", "/auth/v1/factors/{id}/verify",
+					"/auth/v1/recovery-codes/verify",
 				},
 				// OAuth redirects come from the browser, which cannot add an apikey header. The
 				// JWKS holds only public keys, fetched by JWT libraries that send no apikey either.
