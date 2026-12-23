@@ -7,7 +7,7 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 - `make test`: unit tests (`go test -race ./...`), without network
 - `make lint`: golangci-lint v2, configured in `.golangci.yml`
 - `make check`: lint, tests and build, to run before handing in a change
-- End-to-end (`.github/workflows/e2e.yml`): internal pull requests and manual runs use the shared source stack workflow pinned in this repository.
+- End-to-end (`.github/workflows/e2e.yml`): pull requests and manual runs use the shared source stack workflow pinned in this repository.
 - CI (`.github/workflows/check.yml`, on every push to `main` and every pull request): lint and `make test build`
 - DCO (`.github/workflows/dco.yml`, on every pull request): fails if a commit is not signed off by its own author; rules in `CONTRIBUTING.md` of `Baseveo/.github`
 - Security (`.github/workflows/security.yml`, on every push to `main`, every pull request and every Monday): govulncheck, gitleaks on the whole history and zizmor on the workflows, through the workflow shared in `Baseveo/.github` and pinned to one of its commits; false positives of gitleaks go in `.gitleaksignore`
