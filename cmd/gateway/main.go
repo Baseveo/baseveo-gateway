@@ -19,10 +19,11 @@ import (
 	"github.com/baseveo/baseveo-gateway/internal/health"
 	"github.com/baseveo/baseveo-gateway/internal/proxy"
 	"github.com/baseveo/baseveo-gateway/internal/ratelimit"
+	"github.com/baseveo/baseveo-go/readiness"
 )
 
 // version is set at build time (-ldflags "-X main.version=v1.2.3") by the release image, and
-// reported by /healthz.
+// reported by /healthz and /readyz.
 var version = "dev"
 
 const (
@@ -35,6 +36,15 @@ const (
 )
 
 func main() {
+	// "gateway healthcheck" tells whether the service running in the same container is ready: the
+	// image holds no other program to ask it.
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := readiness.Probe(context.Background(), config.Port(os.LookupEnv)); err != nil {
+			slog.Error("healthcheck", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("service stopped", "error", err)
 		os.Exit(1)
@@ -98,6 +108,9 @@ func run() error {
 
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("gateway", version))
+	// No check: the gateway keeps serving the other routes when a service is down, and each
+	// service answers for itself.
+	router.Handle("GET "+readiness.Path, readiness.NewHandler("gateway", version, slog.Default()))
 	router.Handle("/", gateway)
 
 	address := ":" + settings.Port
