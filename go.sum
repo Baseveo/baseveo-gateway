@@ -1,5 +1,5 @@
-github.com/baseveo/baseveo-go v0.11.0 h1:/YSY7nsHbgtHkjG66tNPwbYO7OEwWdX8XYcqib4l4Ds=
-github.com/baseveo/baseveo-go v0.11.0/go.mod h1:WviN0XgrWiDwoBWaO4IiCWESHG1OPCKiSYeAX7VJbUA=
+github.com/baseveo/baseveo-go v0.13.0 h1:2JnM24FBCDSjC9u/jyC8EnkA6V8Cq1Cf4ijbJL42qKo=
+github.com/baseveo/baseveo-go v0.13.0/go.mod h1:WviN0XgrWiDwoBWaO4IiCWESHG1OPCKiSYeAX7VJbUA=
 github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8lvM=
 github.com/golang-jwt/jwt/v5 v5.4.0/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=

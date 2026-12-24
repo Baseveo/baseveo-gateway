@@ -63,6 +63,12 @@ type Config struct {
 	StorageBodyReadTimeout time.Duration
 }
 
+// Port returns the port the service listens on. It needs no other setting, for the healthcheck
+// command.
+func Port(lookup func(string) (string, bool)) string {
+	return valueOr(lookup, "PORT", "8000")
+}
+
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
 func Load(lookup func(string) (string, bool)) (Config, error) {
 	var problems []error
@@ -73,7 +79,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	settings := Config{
-		Port:               valueOr(lookup, "PORT", "8000"),
+		Port:               Port(lookup),
 		JWTIssuer:          valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 		AnonKey:            valueOr(lookup, "ANON_KEY", ""),
 		ServiceRoleKey:     valueOr(lookup, "SERVICE_ROLE_KEY", ""),

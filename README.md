@@ -16,6 +16,8 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 
 The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/token`. `GET /healthz` answers without a key, with the gateway's own status and version: `{"service":"gateway","status":"ok","version":"v1.2.3"}`. Each service's probe is reachable through its prefix with an API key, for example `GET /auth/v1/healthz` or `GET /storage/v1/healthz` (`/meta/v1/healthz` with the `service_role` key), and answers the same shape with the service's name and version. A published image reports its release tag; an image built locally reports `dev`.
 
+`GET /readyz` answers without a key too: 200 as soon as the gateway can route requests. It does not depend on the services, since the other routes keep working when one is down. Each service says whether it can serve requests through its prefix, with the same keys as its probe: `GET /rest/v1/readyz` answers 200, or 503 with the state of what the service needs. In the image, `/gateway healthcheck` asks for the gateway's own and exits with 1 when it is not ready.
+
 ## What each request goes through
 
 0. **Request ID**: the gateway gives each request a random ID (26 base32 characters), returned to the client in `X-Request-Id` on every response, gateway errors included, and passed to the service in the same header. A value sent by the client is replaced, and a service's value is removed from its response. CORS exposes it to browsers. It is the ID to give to find an `internal_error` in the logs.
