@@ -20,8 +20,8 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 - `internal/accesstoken`: verifying baseveo-auth access tokens with the public keys, around baseveo-go's `accesstoken` package
 - `internal/ratelimit`: token bucket per client
 - `internal/cors`: CORS policy
-- `internal/config`: environment variables
-- `cmd/gateway/main.go`: route declarations and wiring
+- `internal/config`: environment variables; `profile.go` lists the services of each profile, which must stay the same as in `baseveo-infra` and `baseveo-cli`
+- `cmd/gateway/main.go`: route declarations and wiring; its tests run the real routes and transport over the loopback
 
 ## Conventions
 

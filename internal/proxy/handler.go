@@ -52,7 +52,10 @@ const (
 
 // Route sends every request under Prefix to Upstream, without the prefix.
 type Route struct {
-	Prefix   string
+	Prefix string
+	// Disabled is for a service that this installation chose not to run: its requests get 404
+	// service_disabled and go nowhere, so that they are not mistaken for an outage.
+	Disabled bool
 	Upstream *url.URL
 	// Secret is sent to the service with every request; the service refuses requests without it.
 	Secret string
@@ -111,7 +114,8 @@ type Dependencies struct {
 	// subscriber usually holds a whole /64, so counting single addresses would not bound them.
 	// Zero means DefaultIPv6RateLimitPrefixBits. IPv4 clients are counted by address.
 	IPv6RateLimitPrefixBits int
-	// Transport sends requests to the services; nil means http.DefaultTransport.
+	// Transport sends requests to the services; nil means http.DefaultTransport. NewTransport
+	// makes one that does not wait for ever.
 	Transport http.RoundTripper
 }
 
@@ -158,6 +162,13 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if !found {
 		httperror.Write(writer, http.StatusNotFound, httperror.Response{
 			Error: "not_found", Reason: "unknown_service", Message: "no service at " + cleanPath, Expected: handler.prefixes(),
+		})
+		return
+	}
+
+	if route.Disabled {
+		httperror.Write(writer, http.StatusNotFound, httperror.Response{
+			Error: "service_disabled", Message: "the service behind " + route.Prefix + " is not enabled here", Expected: handler.prefixes(),
 		})
 		return
 	}
@@ -289,11 +300,13 @@ func apiKeyError(request *http.Request, presentedKey string) httperror.Response 
 	return response
 }
 
-// prefixes lists the public path of each service, in route order.
+// prefixes lists the public path of each enabled service, in route order.
 func (handler *Handler) prefixes() []string {
 	prefixes := make([]string, 0, len(handler.routes))
 	for _, route := range handler.routes {
-		prefixes = append(prefixes, route.Prefix)
+		if !route.Disabled {
+			prefixes = append(prefixes, route.Prefix)
+		}
 	}
 	return prefixes
 }
@@ -398,9 +411,13 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 				})
 				return
 			}
+			status, answer := http.StatusServiceUnavailable, httperror.Response{Error: "service_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"}
+			if tookTooLong(err) {
+				status, answer = http.StatusGatewayTimeout, httperror.Response{Error: "gateway_timeout", Message: "the service behind " + route.Prefix + " did not answer in time"}
+			}
 			slog.ErrorContext(request.Context(), "upstream request failed", "request_id", request.Header.Get(RequestIDHeader),
-				"upstream", route.Upstream.Host, "path", request.URL.Path, "error", err)
-			httperror.Write(writer, http.StatusBadGateway, httperror.Response{Error: "upstream_unavailable", Message: "the service behind " + route.Prefix + " is unavailable"})
+				"upstream", route.Upstream.Host, "path", request.URL.Path, "answer", answer.Error, "error", err)
+			httperror.Write(writer, status, answer)
 		},
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -61,6 +62,8 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	assert.Equal(t, 64, settings.IPv6RateLimitPrefixBits)
 	assert.Equal(t, 30*time.Second, settings.BodyReadTimeout)
 	assert.Equal(t, time.Hour, settings.StorageBodyReadTimeout)
+	assert.Equal(t, 3*time.Minute, settings.UpstreamTimeout)
+	assert.Equal(t, config.ProfileFull, settings.Profile)
 	assert.Equal(t, config.ServiceSecrets{
 		Auth:     requiredValues["AUTH_SERVICE_SECRET"],
 		Rest:     requiredValues["REST_SERVICE_SECRET"],
@@ -68,6 +71,51 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		Storage:  requiredValues["STORAGE_SERVICE_SECRET"],
 		Meta:     requiredValues["META_SERVICE_SECRET"],
 	}, settings.ServiceSecrets)
+}
+
+func TestLoadAsksOnlyForTheSecretsOfTheProfile(t *testing.T) {
+	names := map[config.Service]string{
+		config.Auth: "AUTH_SERVICE_SECRET", config.Rest: "REST_SERVICE_SECRET", config.Realtime: "REALTIME_SERVICE_SECRET",
+		config.Storage: "STORAGE_SERVICE_SECRET", config.Meta: "META_SERVICE_SECRET",
+	}
+	tests := map[config.Profile][]config.Service{
+		config.ProfileAuth:    {config.Auth},
+		config.ProfileAPI:     {config.Auth, config.Rest},
+		config.ProfileBackend: {config.Auth, config.Rest, config.Realtime, config.Storage},
+		config.ProfileFull:    {config.Auth, config.Rest, config.Realtime, config.Storage, config.Meta},
+	}
+
+	for profile, enabled := range tests {
+		t.Run(string(profile), func(t *testing.T) {
+			without := func(absent func(config.Service) bool) map[string]string {
+				overrides := map[string]string{"BASEVEO_PROFILE": string(profile)}
+				for service, name := range names {
+					if absent(service) {
+						overrides[name] = ""
+					}
+				}
+				return overrides
+			}
+
+			_, err := config.Load(environment(without(func(service config.Service) bool { return !slices.Contains(enabled, service) })))
+			require.NoError(t, err)
+
+			for _, required := range enabled {
+				_, err := config.Load(environment(without(func(service config.Service) bool { return service == required })))
+				require.ErrorContains(t, err, names[required]+" must be at least 32 bytes")
+			}
+		})
+	}
+}
+
+func TestLoadIgnoresTheSettingsOfAServiceLeftOut(t *testing.T) {
+	settings, err := config.Load(environment(map[string]string{
+		"BASEVEO_PROFILE": "auth", "REST_SERVICE_SECRET": requiredValues["AUTH_SERVICE_SECRET"], "META_URL": "not a URL",
+	}))
+
+	require.NoError(t, err)
+	assert.Equal(t, config.ServiceSecrets{Auth: requiredValues["AUTH_SERVICE_SECRET"]}, settings.ServiceSecrets)
+	assert.Nil(t, settings.Upstreams.Rest)
 }
 
 func TestLoadReadsTheIPv6PrefixOfTheRateLimit(t *testing.T) {
@@ -127,6 +175,10 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "IPv6 prefix longer than an address", overrides: map[string]string{"RATE_LIMIT_IPV6_PREFIX": "129"}, expectedProblem: "RATE_LIMIT_IPV6_PREFIX must be between 1 and 128"},
 		{name: "body read timeout without a unit", overrides: map[string]string{"BODY_READ_TIMEOUT": "30"}, expectedProblem: "BODY_READ_TIMEOUT"},
 		{name: "zero storage body read timeout", overrides: map[string]string{"STORAGE_BODY_READ_TIMEOUT": "0s"}, expectedProblem: "STORAGE_BODY_READ_TIMEOUT must be positive"},
+		{name: "unknown profile", overrides: map[string]string{"BASEVEO_PROFILE": "Auth"}, expectedProblem: `BASEVEO_PROFILE: "Auth" is not a profile, use one of auth, api, backend, full`},
+		{name: "unknown profile and a missing secret", overrides: map[string]string{"BASEVEO_PROFILE": "none", "META_SERVICE_SECRET": ""}, expectedProblem: "META_SERVICE_SECRET must be at least 32 bytes"},
+		{name: "shared secret in a small profile", overrides: map[string]string{"BASEVEO_PROFILE": "api", "REST_SERVICE_SECRET": requiredValues["AUTH_SERVICE_SECRET"]}, expectedProblem: "AUTH_SERVICE_SECRET and REST_SERVICE_SECRET must differ"},
+		{name: "zero upstream timeout", overrides: map[string]string{"UPSTREAM_TIMEOUT": "0s"}, expectedProblem: "UPSTREAM_TIMEOUT must be positive"},
 		{name: "zero limit", overrides: map[string]string{"AUTH_RATE_LIMIT_PER_MINUTE": "0"}, expectedProblem: "AUTH_RATE_LIMIT_PER_MINUTE must be positive"},
 	}
 

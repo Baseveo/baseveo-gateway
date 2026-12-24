@@ -158,6 +158,6 @@ func TestUnavailableServicesAreNamedByTheirPath(t *testing.T) {
 
 	recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey}))
 
-	assert.Equal(t, http.StatusBadGateway, recorder.Code)
-	assert.Equal(t, detailedError{Error: "upstream_unavailable", Message: "the service behind /rest/v1 is unavailable"}, decodeError(t, recorder))
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	assert.Equal(t, detailedError{Error: "service_unavailable", Message: "the service behind /rest/v1 is unavailable"}, decodeError(t, recorder))
 }

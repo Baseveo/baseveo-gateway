@@ -3,7 +3,6 @@ package proxy_test
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -471,15 +470,6 @@ func TestStrictPathPatternsMatchOneSegmentPerWildcard(t *testing.T) {
 			assert.Equal(t, test.limited, recorder.Code == http.StatusTooManyRequests, recorder.Body.String())
 		})
 	}
-}
-
-func TestReportsAnUnavailableServiceAsBadGateway(t *testing.T) {
-	transport := &recordingTransport{failure: errors.New("connection refused")}
-
-	recorder := serve(newGateway(transport), newRequest(t, http.MethodGet, "/rest/v1/todos", map[string]string{"Apikey": anonKey}))
-
-	assert.Equal(t, http.StatusBadGateway, recorder.Code)
-	assert.Contains(t, recorder.Body.String(), "upstream_unavailable")
 }
 
 func TestAnswersPreflightRequestsWithoutAnAPIKey(t *testing.T) {
