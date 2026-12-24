@@ -16,18 +16,33 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 
 The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/token`. `GET /healthz` answers without a key, with the gateway's own status and version: `{"service":"gateway","status":"ok","version":"v1.2.3"}`. Each service's probe is reachable through its prefix with an API key, for example `GET /auth/v1/healthz` or `GET /storage/v1/healthz` (`/meta/v1/healthz` with the `service_role` key), and answers the same shape with the service's name and version. A published image reports its release tag; an image built locally reports `dev`.
 
-`GET /readyz` answers without a key too: 200 as soon as the gateway can route requests. It does not depend on the services, since the other routes keep working when one is down. Each service says whether it can serve requests through its prefix, with the same keys as its probe: `GET /rest/v1/readyz` answers 200, or 503 with the state of what the service needs. In the image, `/gateway healthcheck` asks for the gateway's own and exits with 1 when it is not ready.
+`GET /readyz` answers without a key too: 200 as soon as the gateway can route requests. It does not depend on the services, since the other routes keep working when one is down. Each service says whether it can serve requests through its prefix, with the same keys as its probe: `GET /rest/v1/readyz` answers 200, or 503 with the state of what the service needs. A service that the profile leaves out answers 404 `service_disabled` there. In the image, `/gateway healthcheck` asks for the gateway's own and exits with 1 when it is not ready.
+
+## Profiles
+
+`BASEVEO_PROFILE` says which services run behind the gateway. Compose (`baseveo-infra`) and `baseveo start` use the same names:
+
+| Profile | Services behind the gateway |
+| --- | --- |
+| `auth` | auth |
+| `api` | auth, rest |
+| `backend` | auth, rest, realtime, storage |
+| `full` (default) | auth, rest, realtime, storage, meta |
+
+- **A service left out** answers 404 `service_disabled` on its whole prefix. Nothing is sent to it, and its secret and its URL are not read: they can stay in the environment from a larger profile.
+- **A service of the profile** needs its secret: the gateway refuses to start when it is missing, too short or shared, and never drops a service by itself.
+- **Any other name**, in capitals for example, stops the gateway at start-up.
 
 ## What each request goes through
 
 0. **Request ID**: the gateway gives each request a random ID (26 base32 characters), returned to the client in `X-Request-Id` on every response, gateway errors included, and passed to the service in the same header. A value sent by the client is replaced, and a service's value is removed from its response. CORS exposes it to browsers. It is the ID to give to find an `internal_error` in the logs.
 1. **CORS**: preflights are handled directly, without a key.
-2. **Routing**: the path is normalized (`.` and `..`), then matched to a prefix; otherwise 404 `not_found`.
+2. **Routing**: the path is normalized (`.` and `..`), then matched to a prefix; otherwise 404 `not_found`. A service that the profile leaves out gets 404 `service_disabled`.
 3. **Rate limiting** per IP address (token bucket); beyond it, 429 `rate_limited` with `Retry-After`.
 4. **API key** in the `apikey` header (except on keyless routes, see Routes, where no token is verified or forwarded): `anon` key (public clients) or `service_role` (trusted servers); otherwise 401 `invalid_api_key`. The `service_role` key is refused in a `?apikey=` parameter on every route, even next to a header, with 401 `invalid_api_key` and reason `key_not_allowed_in_query`, and the request is not forwarded: proxy and CDN access logs record URLs, and this key bypasses row-level security. Server code sets the header on the WebSocket handshake instead.
 5. **User token**: an `Authorization: Bearer` that differs from the API key is verified as a baseveo-auth access token: hybrid ML-DSA-65 + Ed25519 signature, with one of the keys in `JWT_PUBLIC_KEYS`; if invalid, 401 `invalid_token`. The gateway only has public keys: it cannot forge a token.
 6. **Required role**: a restricted route (`/meta/v1`) refuses any role other than `service_role`, 403 `forbidden`.
-7. **Forwarding** to the service with `X-Baseveo-Role` (`anon`, `service_role` or `authenticated`) and, for a signed-in user, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` and `X-Baseveo-App-Metadata` (the token's `user_metadata` and `app_metadata` objects, as compact JSON), and `X-Baseveo-Claims` (all of the token's claims, as compact JSON). `X-Baseveo-*` headers sent by the client are removed, as is `apikey`. Each request also carries the service's secret in `X-Baseveo-Gateway-Secret`: the service refuses any request without it (`baseveo-go/gatewayauth`). Service unreachable: 502 `upstream_unavailable`.
+7. **Forwarding** to the service with `X-Baseveo-Role` (`anon`, `service_role` or `authenticated`) and, for a signed-in user, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` and `X-Baseveo-App-Metadata` (the token's `user_metadata` and `app_metadata` objects, as compact JSON), and `X-Baseveo-Claims` (all of the token's claims, as compact JSON). `X-Baseveo-*` headers sent by the client are removed, as is `apikey`. Each request also carries the service's secret in `X-Baseveo-Gateway-Secret`: the service refuses any request without it (`baseveo-go/gatewayauth`). Service unreachable: 503 `service_unavailable`. Service that has the whole request and does not start its answer within `UPSTREAM_TIMEOUT`: 504 `gateway_timeout`, and its connection is closed.
 
 Connections: the request headers must arrive within 5 seconds, the body within `BODY_READ_TIMEOUT` (`STORAGE_BODY_READ_TIMEOUT` for storage), and an idle keep-alive connection is closed after 2 minutes.
 
@@ -37,13 +52,17 @@ Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` 
 
 | Status | `error` | `reason` | Notes |
 | --- | --- | --- | --- |
-| 404 | `not_found` | `unknown_service` | `expected` lists the services' prefixes |
+| 404 | `not_found` | `unknown_service` | `expected` lists the prefixes of the enabled services |
+| 404 | `service_disabled` | | the profile leaves this service out, see [Profiles](#profiles); `expected` lists the prefixes of the enabled ones |
 | 429 | `rate_limited` | `request_limit`, or `sign_in_limit` on strictly limited routes | `Retry-After`, and the delay in the message |
 | 401 | `invalid_api_key` | `missing_api_key` (absent, or in the URL of a route that only reads it from the header), `unknown_api_key`, `key_not_allowed_in_query` (`service_role` key in the URL: send it in the `apikey` header) | `parameter` is `apikey` |
 | 401 | `invalid_token` | `token_expired` (genuine but expired token: refresh the session), `invalid_token` | `WWW-Authenticate: Bearer error="invalid_token"` |
 | 403 | `forbidden` | `role_not_allowed` | `expected` gives the required role |
 | 408 | `request_timeout` | `body_too_slow` | the request body did not arrive within `BODY_READ_TIMEOUT` (`STORAGE_BODY_READ_TIMEOUT` on `/storage/v1`) |
-| 502 | `upstream_unavailable` | | the message names the service's prefix |
+| 503 | `service_unavailable` | | the service could not be reached, or closed the connection; the message names its prefix. A service can also answer 503 itself, with its own code |
+| 504 | `gateway_timeout` | | the service did not start its answer within `UPSTREAM_TIMEOUT`; it may have done what was asked, so check before sending a write again |
+
+The log line `upstream request failed` gives the code in `answer`, with the request ID and the cause.
 
 A token's signature is checked before its expiry: a forged token never gets `token_expired`.
 
@@ -54,14 +73,16 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `JWT_PUBLIC_KEYS` | required | Access token public keys, comma-separated; `auth generate-signing-key` prints them. During a rotation, the old one and the new one |
 | `ANON_KEY` | required, at least 32 bytes | Public key, distributed to client applications |
 | `SERVICE_ROLE_KEY` | required, at least 32 bytes, different from `ANON_KEY` | Secret key, for servers only |
-| `AUTH_SERVICE_SECRET`, `REST_SERVICE_SECRET`, `REALTIME_SERVICE_SECRET`, `STORAGE_SERVICE_SECRET`, `META_SERVICE_SECRET` | required, at least 32 bytes, all different from each other and from the keys | Secret sent to each service; each one only knows its own (that service's `GATEWAY_SECRET`) |
+| `AUTH_SERVICE_SECRET`, `REST_SERVICE_SECRET`, `REALTIME_SERVICE_SECRET`, `STORAGE_SERVICE_SECRET`, `META_SERVICE_SECRET` | required for the services of the profile, at least 32 bytes, all different from each other and from the keys | Secret sent to each service; each one only knows its own (that service's `GATEWAY_SECRET`) |
+| `BASEVEO_PROFILE` | `full` | Services that run behind the gateway: `auth`, `api`, `backend` or `full`, see [Profiles](#profiles) |
 | `JWT_ISSUER` | `baseveo-auth` | Expected `iss` claim |
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Internal addresses of the services |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per client IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on the strictly limited routes: sign-in, sign-up, email codes and second factor codes |
 | `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 clients are counted by network: addresses that share their first this many bits (1 to 128) share one limit, since one subscriber usually holds a whole /64. IPv4 clients, also when they arrive as IPv4-mapped IPv6, are counted by address |
-| `BODY_READ_TIMEOUT` | `30s` | How long a client may take to send a request body, counted from the start of the request, on every route but storage; beyond it, 408 `request_timeout`. The answer itself has no time limit |
+| `BODY_READ_TIMEOUT` | `30s` | How long a client may take to send a request body, counted from the start of the request, on every route but storage; beyond it, 408 `request_timeout`. See `UPSTREAM_TIMEOUT` for the answer |
 | `STORAGE_BODY_READ_TIMEOUT` | `1h` | Same on `/storage/v1`, longer for file uploads: raise it if your users upload large files over slow links |
+| `UPSTREAM_TIMEOUT` | `3m` | How long a service may take to start its answer, once it has the whole request; beyond it, 504 `gateway_timeout`. An answer that has started, a download or a WebSocket for example, has no time limit. Keep it above meta's `QUERY_TIMEOUT` (2 minutes by default), or long queries of the SQL editor get this error instead of their own |
 | `TRUSTED_PROXIES` | none | Reverse proxies in front of the gateway, as IP addresses or CIDR ranges, comma-separated (`172.16.0.0/12,fd00::/8`); see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
 | `PORT` | `8000` | Listening port |

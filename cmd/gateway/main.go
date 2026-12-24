@@ -70,32 +70,7 @@ func run() error {
 	go sweepPeriodically(signalContext, limiter, strictLimiter)
 
 	gateway := proxy.New(proxy.Dependencies{
-		Routes: []proxy.Route{
-			{
-				Prefix: "/auth/v1", Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth, BodyReadTimeout: settings.BodyReadTimeout,
-				// Endpoints that check passwords or codes, or that send emails.
-				StrictPaths: []string{
-					"/auth/v1/token", "/auth/v1/signup", "/auth/v1/verify",
-					"/auth/v1/otp", "/auth/v1/recover", "/auth/v1/resend",
-					"/auth/v1/factors/{id}/challenge", "/auth/v1/factors/{id}/verify",
-					"/auth/v1/recovery-codes/verify",
-				},
-				// OAuth redirects come from the browser, which cannot add an apikey header. The
-				// JWKS holds only public keys, fetched by JWT libraries that send no apikey either.
-				KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback", "/auth/v1/.well-known/jwks.json"},
-				// Apple sends the browser back to the callback with a form POST.
-				KeylessFormPostPaths: []string{"/auth/v1/callback"},
-			},
-			{Prefix: "/rest/v1", Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest, BodyReadTimeout: settings.BodyReadTimeout},
-			{Prefix: "/realtime/v1", Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true, BodyReadTimeout: settings.BodyReadTimeout},
-			{
-				Prefix: "/storage/v1", Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage,
-				KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"},
-				// Longer, for large file uploads.
-				BodyReadTimeout: settings.StorageBodyReadTimeout,
-			},
-			{Prefix: "/meta/v1", Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole, BodyReadTimeout: settings.BodyReadTimeout},
-		},
+		Routes:         routes(settings),
 		APIKeys:        apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
 		AccessTokens:   accessTokens,
 		Limiter:        limiter,
@@ -104,6 +79,7 @@ func run() error {
 		TrustedProxies: settings.TrustedProxies,
 		// One subscriber usually holds a whole IPv6 network, so the limits count networks.
 		IPv6RateLimitPrefixBits: settings.IPv6RateLimitPrefixBits,
+		Transport:               proxy.NewTransport(settings.UpstreamTimeout),
 	})
 
 	router := http.NewServeMux()
@@ -125,7 +101,7 @@ func run() error {
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "address", address)
+		slog.Info("listening", "address", address, "profile", settings.Profile)
 		serverErrors <- server.ListenAndServe()
 	}()
 
@@ -142,6 +118,37 @@ func run() error {
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(shutdownContext)
+}
+
+// routes gives the route of every service, those the profile leaves out included, so that the
+// gateway can say that they are disabled.
+func routes(settings config.Config) []proxy.Route {
+	return []proxy.Route{
+		{
+			Prefix: "/auth/v1", Disabled: !settings.Profile.Runs(config.Auth), Upstream: settings.Upstreams.Auth, Secret: settings.ServiceSecrets.Auth, BodyReadTimeout: settings.BodyReadTimeout,
+			// Endpoints that check passwords or codes, or that send emails.
+			StrictPaths: []string{
+				"/auth/v1/token", "/auth/v1/signup", "/auth/v1/verify",
+				"/auth/v1/otp", "/auth/v1/recover", "/auth/v1/resend",
+				"/auth/v1/factors/{id}/challenge", "/auth/v1/factors/{id}/verify",
+				"/auth/v1/recovery-codes/verify",
+			},
+			// OAuth redirects come from the browser, which cannot add an apikey header. The
+			// JWKS holds only public keys, fetched by JWT libraries that send no apikey either.
+			KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback", "/auth/v1/.well-known/jwks.json"},
+			// Apple sends the browser back to the callback with a form POST.
+			KeylessFormPostPaths: []string{"/auth/v1/callback"},
+		},
+		{Prefix: "/rest/v1", Disabled: !settings.Profile.Runs(config.Rest), Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest, BodyReadTimeout: settings.BodyReadTimeout},
+		{Prefix: "/realtime/v1", Disabled: !settings.Profile.Runs(config.Realtime), Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true, BodyReadTimeout: settings.BodyReadTimeout},
+		{
+			Prefix: "/storage/v1", Disabled: !settings.Profile.Runs(config.Storage), Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage,
+			KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"},
+			// Longer, for large file uploads.
+			BodyReadTimeout: settings.StorageBodyReadTimeout,
+		},
+		{Prefix: "/meta/v1", Disabled: !settings.Profile.Runs(config.Meta), Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole, BodyReadTimeout: settings.BodyReadTimeout},
+	}
 }
 
 // sweepPeriodically frees the memory held for clients that went quiet.

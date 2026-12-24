@@ -20,7 +20,8 @@ const minimumSecretBytes = 32
 // example file must stop the gateway instead of serving with values published in baseveo-infra.
 const placeholderMarker = "change-me"
 
-// Upstreams are the internal addresses of the services behind the gateway.
+// Upstreams are the internal addresses of the services behind the gateway, nil for a service
+// that the profile leaves out.
 type Upstreams struct {
 	Auth     *url.URL
 	Rest     *url.URL
@@ -30,7 +31,8 @@ type Upstreams struct {
 }
 
 // ServiceSecrets are what the gateway sends each service to show the request comes from it.
-// Each service knows only its own, so a compromised service cannot call another one.
+// Each service knows only its own, so a compromised service cannot call another one. Empty for a
+// service that the profile leaves out.
 type ServiceSecrets struct {
 	Auth     string
 	Rest     string
@@ -41,7 +43,9 @@ type ServiceSecrets struct {
 
 // Config holds the gateway settings.
 type Config struct {
-	Port      string
+	Port string
+	// Profile is the set of services that run behind the gateway.
+	Profile   Profile
 	Upstreams Upstreams
 	// JWTPublicKeys verify user access tokens; several are listed during a key rotation.
 	JWTPublicKeys          []*basetoken.PublicKey
@@ -61,6 +65,9 @@ type Config struct {
 	BodyReadTimeout time.Duration
 	// StorageBodyReadTimeout is the same for storage, longer because it receives file uploads.
 	StorageBodyReadTimeout time.Duration
+	// UpstreamTimeout is how long a service may take to start its answer, once it has the
+	// whole request.
+	UpstreamTimeout time.Duration
 }
 
 // Port returns the port the service listens on. It needs no other setting, for the healthcheck
@@ -84,30 +91,19 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		AnonKey:            valueOr(lookup, "ANON_KEY", ""),
 		ServiceRoleKey:     valueOr(lookup, "SERVICE_ROLE_KEY", ""),
 		CORSAllowedOrigins: splitList(valueOr(lookup, "CORS_ALLOWED_ORIGINS", "")),
-		ServiceSecrets: ServiceSecrets{
-			Auth:     valueOr(lookup, "AUTH_SERVICE_SECRET", ""),
-			Rest:     valueOr(lookup, "REST_SERVICE_SECRET", ""),
-			Realtime: valueOr(lookup, "REALTIME_SERVICE_SECRET", ""),
-			Storage:  valueOr(lookup, "STORAGE_SERVICE_SECRET", ""),
-			Meta:     valueOr(lookup, "META_SERVICE_SECRET", ""),
-		},
 	}
 
 	var err error
+	settings.Profile, err = parseProfile(valueOr(lookup, "BASEVEO_PROFILE", string(ProfileFull)))
+	if err != nil {
+		collect(err)
+		// The other problems are reported for the strictest profile.
+		settings.Profile = ProfileFull
+	}
 	settings.JWTPublicKeys, err = basetoken.ParsePublicKeys(valueOr(lookup, "JWT_PUBLIC_KEYS", ""))
 	if err != nil {
 		collect(fmt.Errorf("JWT_PUBLIC_KEYS: %w (printed by: auth generate-signing-key)", err))
 	}
-	settings.Upstreams.Auth, err = upstreamOr(lookup, "AUTH_URL", "http://auth:8001")
-	collect(err)
-	settings.Upstreams.Rest, err = upstreamOr(lookup, "REST_URL", "http://rest:8002")
-	collect(err)
-	settings.Upstreams.Realtime, err = upstreamOr(lookup, "REALTIME_URL", "http://realtime:8003")
-	collect(err)
-	settings.Upstreams.Storage, err = upstreamOr(lookup, "STORAGE_URL", "http://storage:8004")
-	collect(err)
-	settings.Upstreams.Meta, err = upstreamOr(lookup, "META_URL", "http://meta:8005")
-	collect(err)
 	settings.RateLimitPerMinute, err = positiveIntegerOr(lookup, "RATE_LIMIT_PER_MINUTE", 600)
 	collect(err)
 	settings.AuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "AUTH_RATE_LIMIT_PER_MINUTE", 30)
@@ -124,15 +120,35 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	settings.StorageBodyReadTimeout, err = positiveDurationOr(lookup, "STORAGE_BODY_READ_TIMEOUT", time.Hour)
 	collect(err)
 
-	secrets := []namedSecret{
-		{"AUTH_SERVICE_SECRET", settings.ServiceSecrets.Auth},
-		{"REST_SERVICE_SECRET", settings.ServiceSecrets.Rest},
-		{"REALTIME_SERVICE_SECRET", settings.ServiceSecrets.Realtime},
-		{"STORAGE_SERVICE_SECRET", settings.ServiceSecrets.Storage},
-		{"META_SERVICE_SECRET", settings.ServiceSecrets.Meta},
-		{"ANON_KEY", settings.AnonKey},
-		{"SERVICE_ROLE_KEY", settings.ServiceRoleKey},
+	// The default lets meta end its longest request, QUERY_TIMEOUT (2 minutes by default), and
+	// answer its own error.
+	settings.UpstreamTimeout, err = positiveDurationOr(lookup, "UPSTREAM_TIMEOUT", 3*time.Minute)
+	collect(err)
+
+	var secrets []namedSecret
+	for _, service := range []struct {
+		service  Service
+		variable string
+		fallback string
+		upstream **url.URL
+		secret   *string
+	}{
+		{Auth, "AUTH", "http://auth:8001", &settings.Upstreams.Auth, &settings.ServiceSecrets.Auth},
+		{Rest, "REST", "http://rest:8002", &settings.Upstreams.Rest, &settings.ServiceSecrets.Rest},
+		{Realtime, "REALTIME", "http://realtime:8003", &settings.Upstreams.Realtime, &settings.ServiceSecrets.Realtime},
+		{Storage, "STORAGE", "http://storage:8004", &settings.Upstreams.Storage, &settings.ServiceSecrets.Storage},
+		{Meta, "META", "http://meta:8005", &settings.Upstreams.Meta, &settings.ServiceSecrets.Meta},
+	} {
+		// The settings of a service left out are not read: they may stay from a larger profile.
+		if !settings.Profile.Runs(service.service) {
+			continue
+		}
+		*service.upstream, err = upstreamOr(lookup, service.variable+"_URL", service.fallback)
+		collect(err)
+		*service.secret = valueOr(lookup, service.variable+"_SERVICE_SECRET", "")
+		secrets = append(secrets, namedSecret{service.variable + "_SERVICE_SECRET", *service.secret})
 	}
+	secrets = append(secrets, namedSecret{"ANON_KEY", settings.AnonKey}, namedSecret{"SERVICE_ROLE_KEY", settings.ServiceRoleKey})
 	for index, secret := range secrets {
 		collect(requireSecret(secret.name, secret.value))
 		// A shared value would let whoever holds one credential pass for another: the anon key
