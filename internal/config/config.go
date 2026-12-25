@@ -30,6 +30,8 @@ type Upstreams struct {
 	Realtime *url.URL
 	Storage  *url.URL
 	Meta     *url.URL
+	// Functions is nil unless FUNCTIONS_SERVICE_SECRET is set.
+	Functions *url.URL
 }
 
 // ServiceSecrets are what the gateway sends each service to show the request comes from it.
@@ -41,6 +43,8 @@ type ServiceSecrets struct {
 	Realtime string
 	Storage  string
 	Meta     string
+	// Functions is empty when edge functions are off, whatever the profile.
+	Functions string
 }
 
 // Config holds the gateway settings.
@@ -65,6 +69,14 @@ type Config struct {
 	ApplicationRateLimitPerMinute     int
 	ApplicationAuthRateLimitPerMinute int
 	ServiceSecrets                    ServiceSecrets
+	// FunctionsRateLimitPerMinute and FunctionsAuthRateLimitPerMinute bound the calls that edge
+	// functions make, all together.
+	FunctionsRateLimitPerMinute     int
+	FunctionsAuthRateLimitPerMinute int
+	// KeylessRateLimitPerMinute bounds the calls of functions without API key, per client address.
+	KeylessRateLimitPerMinute int
+	// CORSAllowedHeaders are the request headers of the applications, on top of Baseveo's own.
+	CORSAllowedHeaders []string
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header the rate limit reads.
 	TrustedProxies []netip.Prefix
 	// IPv6RateLimitPrefixBits is the length of the network an IPv6 client is counted by.
@@ -123,6 +135,14 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	collect(err)
 	settings.ApplicationAuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "SSR_APPLICATION_AUTH_RATE_LIMIT_PER_MINUTE", 600)
 	collect(err)
+	settings.FunctionsRateLimitPerMinute, err = positiveIntegerOr(lookup, "FUNCTIONS_RATE_LIMIT_PER_MINUTE", 60000)
+	collect(err)
+	settings.FunctionsAuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "FUNCTIONS_AUTH_RATE_LIMIT_PER_MINUTE", 600)
+	collect(err)
+	settings.KeylessRateLimitPerMinute, err = positiveIntegerOr(lookup, "FUNCTIONS_KEYLESS_RATE_LIMIT_PER_MINUTE", 600)
+	collect(err)
+	settings.CORSAllowedHeaders, err = requestHeaders(splitList(valueOr(lookup, "CORS_ALLOWED_HEADERS", "")))
+	collect(err)
 	settings.TrustedProxies, err = prefixes(lookup, "TRUSTED_PROXIES")
 	collect(err)
 	settings.IPv6RateLimitPrefixBits, err = positiveIntegerOr(lookup, "RATE_LIMIT_IPV6_PREFIX", 64)
@@ -162,6 +182,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		collect(err)
 		*service.secret = valueOr(lookup, service.variable+"_SERVICE_SECRET", "")
 		secrets = append(secrets, namedSecret{service.variable + "_SERVICE_SECRET", *service.secret})
+	}
+	// Functions belong to no profile: their secret turns them on.
+	if settings.ServiceSecrets.Functions = valueOr(lookup, "FUNCTIONS_SERVICE_SECRET", ""); settings.ServiceSecrets.Functions != "" {
+		settings.Upstreams.Functions, err = upstreamOr(lookup, "FUNCTIONS_URL", "http://functions:8006")
+		collect(err)
+		secrets = append(secrets, namedSecret{"FUNCTIONS_SERVICE_SECRET", settings.ServiceSecrets.Functions})
 	}
 	secrets = append(secrets, namedSecret{"ANON_KEY", settings.AnonKey}, namedSecret{"SERVICE_ROLE_KEY", settings.ServiceRoleKey})
 	for _, key := range settings.ApplicationKeys {
@@ -214,6 +240,21 @@ func applicationKeys(value string) ([]application.Key, error) {
 		keys = append(keys, application.Key{Name: name, Value: key})
 	}
 	return keys, nil
+}
+
+// headerName is what a browser can send, without the characters that would write another header.
+var headerName = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// requestHeaders refuses the headers with which a server names itself to the gateway: a browser
+// holds none of these keys.
+func requestHeaders(names []string) ([]string, error) {
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if !headerName.MatchString(name) || strings.HasPrefix(lower, "baseveo-") || strings.HasPrefix(lower, "x-baseveo-") {
+			return nil, fmt.Errorf("CORS_ALLOWED_HEADERS: %q is not the name of a header that a browser may send", name)
+		}
+	}
+	return names, nil
 }
 
 func requireSecret(name, value string) error {

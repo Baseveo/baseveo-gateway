@@ -66,6 +66,18 @@ func TestBrowsersMayChooseTheSchemaOfARestRequest(t *testing.T) {
 	assert.Contains(t, recorder.Header().Get("Access-Control-Expose-Headers"), "Content-Profile")
 }
 
+func TestAnApplicationAddsItsOwnHeaders(t *testing.T) {
+	policy := cors.NewPolicy([]string{"https://app.example.com"}, "X-Idempotency-Key")
+	recorder := httptest.NewRecorder()
+
+	policy.Apply(recorder, request(t, http.MethodOptions, "https://app.example.com", true))
+
+	allowed := recorder.Header().Get("Access-Control-Allow-Headers")
+	assert.Contains(t, allowed, "Apikey")
+	assert.Contains(t, allowed, "X-Idempotency-Key")
+	assert.Contains(t, recorder.Header().Get("Access-Control-Expose-Headers"), "Baseveo-Function-Version")
+}
+
 func TestAnswersPreflightFromARefusedOriginWithoutCORSHeaders(t *testing.T) {
 	policy := cors.NewPolicy([]string{"https://app.example.com"})
 	recorder := httptest.NewRecorder()
