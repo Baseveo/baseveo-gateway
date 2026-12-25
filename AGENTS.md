@@ -15,9 +15,11 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 
 ## Structure
 
-- `internal/proxy`: the pipeline (CORS, routing, limit, key, token, forwarding) and the identity headers
+- `internal/proxy`: the pipeline (CORS, routing, limit, key, token, forwarding) and the identity headers; `application.go` holds the part of server-rendered applications
 - `internal/apikey`: recognizing the `anon` and `service_role` keys
 - `internal/accesstoken`: verifying baseveo-auth access tokens with the public keys, around baseveo-go's `accesstoken` package
+- `internal/application`: recognizing the keys of server-rendered applications
+- `internal/session`: asking auth who holds a session credential, on every request; its answer is never kept
 - `internal/ratelimit`: token bucket per client
 - `internal/cors`: CORS policy
 - `internal/config`: environment variables; `profile.go` lists the services of each profile, which must stay the same as in `baseveo-infra` and `baseveo-cli`
@@ -28,5 +30,6 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 - Imports grouped as stdlib, external, then `github.com/baseveo`.
 - Table-driven tests with testify, Arrange-Act-Assert; injected clock; services are simulated by an `http.RoundTripper` in `internal/proxy/handler_test.go`.
 - Never forward an `X-Baseveo-*` header coming from the client: services rely on them to know the caller.
+- A request whose session cannot be checked is answered 503, never forwarded as `anon`.
 - Each route sends the secret of its own service only (`X-Baseveo-Gateway-Secret`), set in `Rewrite` on the outgoing request, so a `Connection` header cannot remove it.
 - Access token signing lives in baseveo-go (`accesstoken`), vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.

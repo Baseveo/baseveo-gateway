@@ -4,12 +4,12 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
@@ -17,13 +17,14 @@ import (
 	"os"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/baseveo/baseveo-gateway/internal/accesstoken"
 	"github.com/baseveo/baseveo-gateway/internal/apikey"
+	"github.com/baseveo/baseveo-gateway/internal/application"
 	"github.com/baseveo/baseveo-gateway/internal/cors"
+	"github.com/baseveo/baseveo-gateway/internal/session"
 	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-go/requestid"
 )
@@ -40,6 +41,9 @@ const (
 	// ClaimsHeader carries every claim of a user's token, in compact JSON, for baseveo.jwt(),
 	// baseveo.aal() and baseveo.is_anonymous() in policies.
 	ClaimsHeader = "X-Baseveo-Claims"
+	// ApplicationHeader names the server-rendered application whose server sent the request, known
+	// by its key. Auth then answers sign-ins with a session credential instead of tokens.
+	ApplicationHeader = "X-Baseveo-Application"
 	// SecretHeader carries the route's Secret, which shows the service the request comes
 	// from the gateway (baseveo-go/gatewayauth).
 	SecretHeader         = "X-Baseveo-Gateway-Secret" //nolint:gosec // G101: the name of a header, not a credential
@@ -81,6 +85,12 @@ type Route struct {
 	// RequiredRole, when set, is the only caller role let through, for admin services such as
 	// meta. A user token turns the caller into authenticated, so it is refused there too.
 	RequiredRole string
+	// HiddenPrefixes are full paths, prefix included, that the service keeps for the gateway's own
+	// calls: they do not exist for clients.
+	HiddenPrefixes []string
+	// AcceptsSessions is for services that take the session credential of a server-rendered
+	// application.
+	AcceptsSessions bool
 	// BodyReadTimeout is how long a client may take to send its request body, counted from the
 	// start of the request; a client that is slower gets 408 instead of holding a connection
 	// open. Zero means no limit. Requests without a body, WebSocket handshakes included, get no
@@ -98,6 +108,11 @@ type AccessTokenVerifier interface {
 	Verify(value string) (accesstoken.Claims, error)
 }
 
+// SessionChecker asks auth who holds a session credential, see session.Checker.
+type SessionChecker interface {
+	Check(ctx context.Context, application, credential string) (accesstoken.Claims, error)
+}
+
 // Dependencies are the collaborators of a Handler.
 type Dependencies struct {
 	Routes        []Route
@@ -105,7 +120,15 @@ type Dependencies struct {
 	AccessTokens  AccessTokenVerifier
 	Limiter       RateLimiter
 	StrictLimiter RateLimiter
-	CORS          cors.Policy
+	// Applications are the servers that act for the users of their pages. Without any, Sessions,
+	// ApplicationLimiter and ApplicationStrictLimiter are not used.
+	Applications application.Keys
+	Sessions     SessionChecker
+	// ApplicationLimiter and ApplicationStrictLimiter bound each application as a whole, on top of
+	// the limits of its visitors.
+	ApplicationLimiter       RateLimiter
+	ApplicationStrictLimiter RateLimiter
+	CORS                     cors.Policy
 	// TrustedProxies are the reverse proxies in front of the gateway. A request from one of them
 	// is counted against the client address it gives in X-Forwarded-For; any other request is
 	// counted against its TCP peer address, whatever headers it carries.
@@ -166,6 +189,12 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 
+	// Before anything else about the service: these routes do not exist for clients.
+	if underAny(cleanPath, route.HiddenPrefixes) {
+		httperror.Write(writer, http.StatusNotFound, httperror.Response{Error: "not_found", Reason: "unknown_route", Message: "no route at " + cleanPath})
+		return
+	}
+
 	if route.Disabled {
 		httperror.Write(writer, http.StatusNotFound, httperror.Response{
 			Error: "service_disabled", Message: "the service behind " + route.Prefix + " is not enabled here", Expected: handler.prefixes(),
@@ -175,16 +204,8 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 
 	limitBodyReadTime(writer, request, route.BodyReadTimeout)
 
-	limiter, reason, attempts := handler.dependencies.Limiter, "request_limit", "requests"
-	if route.isStrict(cleanPath) {
-		limiter, reason, attempts = handler.dependencies.StrictLimiter, "sign_in_limit", "sign-in attempts"
-	}
-	if allowed, retryAfter := limiter.Allow(handler.clientKey(request)); !allowed {
-		seconds := strconv.Itoa(int(math.Ceil(retryAfter.Seconds())))
-		writer.Header().Set("Retry-After", seconds)
-		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
-			Error: "rate_limited", Reason: reason, Message: "too many " + attempts + " from this address, retry in " + seconds + " seconds",
-		})
+	applicationName, answered := handler.limit(writer, request, route.isStrict(cleanPath))
+	if answered {
 		return
 	}
 
@@ -219,7 +240,22 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 
 		// Clients that are not signed in send their API key as bearer token; only other values
 		// are user tokens to verify.
-		if bearer, present := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); present && bearer != presentedKey {
+		authorization := request.Header.Get("Authorization")
+		bearer, present := strings.CutPrefix(authorization, "Bearer ")
+		if !present && applicationName != "" && authorization != "" {
+			// An application that sends a session badly must hear it, not get the answer of a
+			// visitor who is not signed in.
+			bearer, present = "", true
+		}
+		switch {
+		case !present || bearer == presentedKey:
+		case applicationName != "" || strings.HasPrefix(bearer, session.CredentialPrefix):
+			claims, checked := handler.checkSession(writer, request, route.Route, applicationName, callerRole, bearer)
+			if !checked {
+				return
+			}
+			callerRole, callerUserID, callerMetadata = accesstoken.Role, claims.userID, claims.headers
+		default:
 			claims, err := handler.dependencies.AccessTokens.Verify(bearer)
 			if err != nil {
 				// token_expired tells the client that refreshing its session will help.
@@ -255,6 +291,9 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		}
 	}
 	request.Header.Set(RoleHeader, callerRole)
+	if applicationName != "" {
+		request.Header.Set(ApplicationHeader, applicationName)
+	}
 	if callerUserID != "" {
 		request.Header.Set(UserIDHeader, callerUserID)
 	}
@@ -391,8 +430,17 @@ func newReverseProxy(route Route, transport http.RoundTripper) *httputil.Reverse
 			}
 			proxyRequest.SetURL(route.Upstream)
 			proxyRequest.SetXForwarded()
-			// Services learn the caller from the identity headers, never from the raw key.
+			// Services learn the caller from the identity headers, never from the raw key. No service
+			// reads a cookie, and an application's holds the session.
 			proxyRequest.Out.Header.Del("Apikey")
+			proxyRequest.Out.Header.Del("Cookie")
+			// Set again, after the hop-by-hop headers are removed: a client naming one in Connection
+			// could otherwise hide from the service that the request has a user or an application.
+			for name, values := range proxyRequest.In.Header {
+				if strings.HasPrefix(name, identityHeaderPrefix) {
+					proxyRequest.Out.Header[name] = values
+				}
+			}
 			// Set on the outgoing request, after the hop-by-hop headers are removed, so that a
 			// client naming it in Connection cannot strip it.
 			proxyRequest.Out.Header.Set(SecretHeader, route.Secret)

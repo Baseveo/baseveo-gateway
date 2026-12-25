@@ -14,11 +14,13 @@ import (
 
 	"github.com/baseveo/baseveo-gateway/internal/accesstoken"
 	"github.com/baseveo/baseveo-gateway/internal/apikey"
+	"github.com/baseveo/baseveo-gateway/internal/application"
 	"github.com/baseveo/baseveo-gateway/internal/config"
 	"github.com/baseveo/baseveo-gateway/internal/cors"
 	"github.com/baseveo/baseveo-gateway/internal/health"
 	"github.com/baseveo/baseveo-gateway/internal/proxy"
 	"github.com/baseveo/baseveo-gateway/internal/ratelimit"
+	"github.com/baseveo/baseveo-gateway/internal/session"
 	"github.com/baseveo/baseveo-go/readiness"
 )
 
@@ -67,19 +69,26 @@ func run() error {
 
 	limiter := ratelimit.New(settings.RateLimitPerMinute, time.Now)
 	strictLimiter := ratelimit.New(settings.AuthRateLimitPerMinute, time.Now)
-	go sweepPeriodically(signalContext, limiter, strictLimiter)
+	applicationLimiter := ratelimit.New(settings.ApplicationRateLimitPerMinute, time.Now)
+	applicationStrictLimiter := ratelimit.New(settings.ApplicationAuthRateLimitPerMinute, time.Now)
+	go sweepPeriodically(signalContext, limiter, strictLimiter, applicationLimiter, applicationStrictLimiter)
+	transport := proxy.NewTransport(settings.UpstreamTimeout)
 
 	gateway := proxy.New(proxy.Dependencies{
-		Routes:         routes(settings),
-		APIKeys:        apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
-		AccessTokens:   accessTokens,
-		Limiter:        limiter,
-		StrictLimiter:  strictLimiter,
-		CORS:           cors.NewPolicy(settings.CORSAllowedOrigins),
-		TrustedProxies: settings.TrustedProxies,
+		Routes:                   routes(settings),
+		APIKeys:                  apikey.NewKeys(settings.AnonKey, settings.ServiceRoleKey),
+		AccessTokens:             accessTokens,
+		Limiter:                  limiter,
+		StrictLimiter:            strictLimiter,
+		Applications:             application.NewKeys(settings.ApplicationKeys),
+		Sessions:                 session.NewChecker(settings.Upstreams.Auth, settings.ServiceSecrets.Auth, transport),
+		ApplicationLimiter:       applicationLimiter,
+		ApplicationStrictLimiter: applicationStrictLimiter,
+		CORS:                     cors.NewPolicy(settings.CORSAllowedOrigins),
+		TrustedProxies:           settings.TrustedProxies,
 		// One subscriber usually holds a whole IPv6 network, so the limits count networks.
 		IPv6RateLimitPrefixBits: settings.IPv6RateLimitPrefixBits,
-		Transport:               proxy.NewTransport(settings.UpstreamTimeout),
+		Transport:               transport,
 	})
 
 	router := http.NewServeMux()
@@ -138,11 +147,13 @@ func routes(settings config.Config) []proxy.Route {
 			KeylessReadPrefixes: []string{"/auth/v1/authorize", "/auth/v1/callback", "/auth/v1/.well-known/jwks.json"},
 			// Apple sends the browser back to the callback with a form POST.
 			KeylessFormPostPaths: []string{"/auth/v1/callback"},
+			HiddenPrefixes:       []string{"/auth/v1/internal"},
+			AcceptsSessions:      true,
 		},
-		{Prefix: "/rest/v1", Disabled: !settings.Profile.Runs(config.Rest), Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest, BodyReadTimeout: settings.BodyReadTimeout},
+		{Prefix: "/rest/v1", Disabled: !settings.Profile.Runs(config.Rest), Upstream: settings.Upstreams.Rest, Secret: settings.ServiceSecrets.Rest, AcceptsSessions: true, BodyReadTimeout: settings.BodyReadTimeout},
 		{Prefix: "/realtime/v1", Disabled: !settings.Profile.Runs(config.Realtime), Upstream: settings.Upstreams.Realtime, Secret: settings.ServiceSecrets.Realtime, AcceptsAPIKeyInQuery: true, BodyReadTimeout: settings.BodyReadTimeout},
 		{
-			Prefix: "/storage/v1", Disabled: !settings.Profile.Runs(config.Storage), Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage,
+			Prefix: "/storage/v1", Disabled: !settings.Profile.Runs(config.Storage), Upstream: settings.Upstreams.Storage, Secret: settings.ServiceSecrets.Storage, AcceptsSessions: true,
 			KeylessReadPrefixes: []string{"/storage/v1/public", "/storage/v1/sign"}, KeylessUploadPrefixes: []string{"/storage/v1/upload/sign"},
 			// Longer, for large file uploads.
 			BodyReadTimeout: settings.StorageBodyReadTimeout,
