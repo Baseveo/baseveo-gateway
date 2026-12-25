@@ -50,7 +50,7 @@ Connections: the request headers must arrive within 5 seconds, the body within `
 
 ## Server-rendered applications
 
-The server of an application, a Next.js one for example, can act for the user of each page with one opaque session, without any token in the browser. [`@baseveo/ssr`](https://github.com/Baseveo/baseveo-js/tree/main/packages/ssr) sends these headers; the whole design is in [ssr-sessions.md](https://github.com/Baseveo/baseveo-docs/blob/main/ssr-sessions.md).
+The server of an application, a Next.js one for example, can act for the user of each page with one opaque session, without any token in the browser. [`@baseveo/ssr`](https://github.com/Baseveo/baseveo-js/tree/main/packages/ssr) sends these headers; the guide is [Server rendering](https://baseveo.com/docs/guides/server-rendering/).
 
 | Header | Value |
 | --- | --- |
