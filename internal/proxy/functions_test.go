@@ -16,6 +16,7 @@ import (
 
 const (
 	functionsSecret      = "functions-secret-functions-secret-01"
+	deployKey            = "deploy-key-deploy-key-deploy-key-01"
 	keylessLimit         = 2
 	functionsLimit       = 5
 	functionsStrictLimit = 4
@@ -41,6 +42,7 @@ func newFunctionsGateway(transport *recordingTransport, sessions proxy.SessionCh
 		FunctionsLimiter:         ratelimit.New(functionsLimit, clock),
 		FunctionsStrictLimiter:   ratelimit.New(functionsStrictLimit, clock),
 		KeylessLimiter:           ratelimit.New(keylessLimit, clock),
+		DeployKeys:               application.NewKeys([]application.Key{{Name: "ci", Value: deployKey}}),
 		CORS:                     cors.NewPolicy([]string{"*"}),
 		Transport:                transport,
 	})
@@ -92,6 +94,28 @@ func TestAFunctionIsToldWhoCalls(t *testing.T) {
 	}
 }
 
+func TestADeployKeyOpensTheAdministrationOfFunctionsOnly(t *testing.T) {
+	transport := &recordingTransport{}
+	gateway := newFunctionsGateway(transport, nil)
+
+	recorder := serve(gateway, newRequest(t, http.MethodPut, "/functions/v1/admin/functions/hello", map[string]string{
+		"Apikey": deployKey, "Authorization": "Bearer " + deployKey, "X-Baseveo-Deploy-Key": "someone-else", "X-Baseveo-Key-Role": "service_role",
+	}))
+
+	assert.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	forwarded := transport.last(t)
+	assert.Equal(t, "functions_deploy", forwarded.Header.Get("X-Baseveo-Role"))
+	assert.Equal(t, "functions_deploy", forwarded.Header.Get("X-Baseveo-Key-Role"))
+	assert.Equal(t, []string{"ci"}, forwarded.Header.Values("X-Baseveo-Deploy-Key"))
+	assert.Empty(t, forwarded.Header.Get("Apikey"))
+	assert.Empty(t, forwarded.Header.Get("Authorization"))
+
+	for _, path := range []string{"/rest/v1/todos", "/auth/v1/admin/users", "/functions/v1/admin/../hello"} {
+		recorder := serve(newFunctionsGateway(&recordingTransport{}, nil), newRequest(t, http.MethodGet, path, map[string]string{"Apikey": deployKey}))
+		assert.Equal(t, http.StatusUnauthorized, recorder.Code, path)
+	}
+}
+
 func TestABadCredentialNeverReachesAFunction(t *testing.T) {
 	expired := userToken(t, signingKey, now.Add(-time.Minute))
 	tests := []struct {
@@ -102,6 +126,11 @@ func TestABadCredentialNeverReachesAFunction(t *testing.T) {
 		{name: "unknown key", path: "/hello", headers: map[string]string{"Apikey": "unknown"}, expected: "invalid_api_key"},
 		{name: "expired token", path: "/hello", headers: map[string]string{"Apikey": anonKey, "Authorization": "Bearer " + expired}, expected: "invalid_token"},
 		{name: "service key without apikey", path: "/hello", headers: map[string]string{"Authorization": "Bearer " + serviceRoleKey}, expected: "invalid_api_key"},
+		{name: "deploy key without apikey", path: "/hello", headers: map[string]string{"Authorization": "Bearer " + deployKey}, expected: "invalid_api_key"},
+		{name: "deploy key for a call", path: "/hello", headers: map[string]string{"Apikey": deployKey}, expected: "invalid_api_key"},
+		{name: "deploy key for a name like the administration", path: "/administration", headers: map[string]string{"Apikey": deployKey}, expected: "invalid_api_key"},
+		{name: "deploy key in the URL", path: "/admin/functions?apikey=" + deployKey, expected: "invalid_api_key"},
+		{name: "deploy key and a user", path: "/admin/functions", headers: map[string]string{"Apikey": deployKey, "Authorization": "Bearer " + expired}, expected: "invalid_token"},
 		{name: "session without key", path: "/hello", headers: map[string]string{"Authorization": "Bearer " + credential}, expected: "invalid_api_key"},
 		{name: "service key in the URL", path: "/hello?apikey=" + serviceRoleKey, expected: "invalid_api_key"},
 		{name: "administration without key", path: "/admin/functions", expected: "invalid_api_key"},

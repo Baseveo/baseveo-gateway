@@ -1,5 +1,5 @@
 // Package application recognizes the servers of server-rendered applications, which act for the
-// users of their pages, by the key each of them holds.
+// users of their pages, by the key each of them holds, and the CI that deploys edge functions.
 package application
 
 import (

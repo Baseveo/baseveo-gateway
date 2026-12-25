@@ -140,6 +140,8 @@ type Dependencies struct {
 	FunctionsKey           string
 	FunctionsLimiter       RateLimiter
 	FunctionsStrictLimiter RateLimiter
+	// DeployKeys let a CI deploy functions without the service_role key.
+	DeployKeys application.Keys
 	// KeylessLimiter bounds the calls of functions without API key, for each client address, so
 	// that they do not use up the limit of the application's own requests.
 	KeylessLimiter RateLimiter
@@ -245,7 +247,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if presentedKey == "" && route.AcceptsAPIKeyInQuery {
 		presentedKey = request.URL.Query().Get("apikey")
 	}
-	var callerRole, callerUserID string
+	var callerRole, callerUserID, deployKey string
 	var callerMetadata map[string]string
 	keyRole := keyRoleNone
 	if keylessCall {
@@ -259,6 +261,11 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		request.Header.Del("Authorization")
 	} else {
 		role, valid := handler.dependencies.APIKeys.Identify(presentedKey)
+		if !valid {
+			if deployKey, valid = handler.identifyDeployKey(route.Route, request, cleanPath); valid {
+				role = roleDeploy
+			}
+		}
 		if !valid {
 			httperror.Write(writer, http.StatusUnauthorized, apiKeyError(request, presentedKey))
 			return
@@ -325,6 +332,9 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	request.Header.Set(RoleHeader, callerRole)
 	if route.RunsFunctions {
 		request.Header.Set(KeyRoleHeader, keyRole)
+		if deployKey != "" {
+			request.Header.Set(DeployKeyHeader, deployKey)
+		}
 		if calledByFunction {
 			request.Header.Set(FunctionDepthHeader, strconv.Itoa(functionDepth))
 		}
