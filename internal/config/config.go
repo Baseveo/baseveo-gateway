@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/baseveo/baseveo-gateway/internal/application"
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
@@ -55,7 +57,14 @@ type Config struct {
 	RateLimitPerMinute     int
 	AuthRateLimitPerMinute int
 	CORSAllowedOrigins     []string
-	ServiceSecrets         ServiceSecrets
+	// ApplicationKeys name the servers of server-rendered applications; without any, their
+	// sessions are off.
+	ApplicationKeys []application.Key
+	// ApplicationRateLimitPerMinute and ApplicationAuthRateLimitPerMinute bound each application
+	// as a whole.
+	ApplicationRateLimitPerMinute     int
+	ApplicationAuthRateLimitPerMinute int
+	ServiceSecrets                    ServiceSecrets
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header the rate limit reads.
 	TrustedProxies []netip.Prefix
 	// IPv6RateLimitPrefixBits is the length of the network an IPv6 client is counted by.
@@ -108,6 +117,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	collect(err)
 	settings.AuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "AUTH_RATE_LIMIT_PER_MINUTE", 30)
 	collect(err)
+	settings.ApplicationKeys, err = applicationKeys(valueOr(lookup, applicationKeysVariable, ""))
+	collect(err)
+	settings.ApplicationRateLimitPerMinute, err = positiveIntegerOr(lookup, "SSR_APPLICATION_RATE_LIMIT_PER_MINUTE", 60000)
+	collect(err)
+	settings.ApplicationAuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "SSR_APPLICATION_AUTH_RATE_LIMIT_PER_MINUTE", 600)
+	collect(err)
 	settings.TrustedProxies, err = prefixes(lookup, "TRUSTED_PROXIES")
 	collect(err)
 	settings.IPv6RateLimitPrefixBits, err = positiveIntegerOr(lookup, "RATE_LIMIT_IPV6_PREFIX", 64)
@@ -149,6 +164,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		secrets = append(secrets, namedSecret{service.variable + "_SERVICE_SECRET", *service.secret})
 	}
 	secrets = append(secrets, namedSecret{"ANON_KEY", settings.AnonKey}, namedSecret{"SERVICE_ROLE_KEY", settings.ServiceRoleKey})
+	for _, key := range settings.ApplicationKeys {
+		secrets = append(secrets, namedSecret{"the key of " + key.Name + " in " + applicationKeysVariable, key.Value})
+	}
 	for index, secret := range secrets {
 		collect(requireSecret(secret.name, secret.value))
 		// A shared value would let whoever holds one credential pass for another: the anon key
@@ -169,6 +187,33 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 type namedSecret struct {
 	name  string
 	value string
+}
+
+const (
+	applicationKeysVariable = "SSR_APPLICATION_KEYS"
+	// maximumKeysPerApplication is the current key and the one that replaces it.
+	maximumKeysPerApplication = 2
+)
+
+// applicationName is short enough for a header and a log line, and holds nothing to escape there.
+var applicationName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// applicationKeys reads name:key pairs. Its errors never quote a key.
+func applicationKeys(value string) ([]application.Key, error) {
+	var keys []application.Key
+	count := map[string]int{}
+	for index, item := range splitList(value) {
+		name, key, found := strings.Cut(item, ":")
+		if !found || !applicationName.MatchString(name) {
+			return nil, fmt.Errorf("%s: item %d must be written name:key, the name with lowercase letters, digits, - and _", applicationKeysVariable, index+1)
+		}
+		count[name]++
+		if count[name] > maximumKeysPerApplication {
+			return nil, fmt.Errorf("%s: %s has more than %d keys", applicationKeysVariable, name, maximumKeysPerApplication)
+		}
+		keys = append(keys, application.Key{Name: name, Value: key})
+	}
+	return keys, nil
 }
 
 func requireSecret(name, value string) error {

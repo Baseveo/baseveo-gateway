@@ -14,6 +14,8 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 | `/storage/v1` | storage | `GET` and `HEAD` under `/storage/v1/public/` and `/storage/v1/sign/`, and `PUT` under `/storage/v1/upload/sign/`, go through without a key, as `anon`: links and `<img>` cannot send headers, and a signed URL carries its own permission |
 | `/meta/v1` | meta | `service_role` key only, without a user token: 403 otherwise |
 
+Nothing under `/auth/v1/internal/` exists for clients, whatever their key: 404 `not_found`. Auth keeps these routes for the gateway.
+
 The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/token`. `GET /healthz` answers without a key, with the gateway's own status and version: `{"service":"gateway","status":"ok","version":"v1.2.3"}`. Each service's probe is reachable through its prefix with an API key, for example `GET /auth/v1/healthz` or `GET /storage/v1/healthz` (`/meta/v1/healthz` with the `service_role` key), and answers the same shape with the service's name and version. A published image reports its release tag; an image built locally reports `dev`.
 
 `GET /readyz` answers without a key too: 200 as soon as the gateway can route requests. It does not depend on the services, since the other routes keep working when one is down. Each service says whether it can serve requests through its prefix, with the same keys as its probe: `GET /rest/v1/readyz` answers 200, or 503 with the state of what the service needs. A service that the profile leaves out answers 404 `service_disabled` there. In the image, `/gateway healthcheck` asks for the gateway's own and exits with 1 when it is not ready.
@@ -38,13 +40,32 @@ The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/toke
 0. **Request ID**: the gateway gives each request a random ID (26 base32 characters), returned to the client in `X-Request-Id` on every response, gateway errors included, and passed to the service in the same header. A value sent by the client is replaced, and a service's value is removed from its response. CORS exposes it to browsers. It is the ID to give to find an `internal_error` in the logs.
 1. **CORS**: preflights are handled directly, without a key.
 2. **Routing**: the path is normalized (`.` and `..`), then matched to a prefix; otherwise 404 `not_found`. A service that the profile leaves out gets 404 `service_disabled`.
-3. **Rate limiting** per IP address (token bucket); beyond it, 429 `rate_limited` with `Retry-After`.
+3. **Rate limiting** per IP address (token bucket); beyond it, 429 `rate_limited` with `Retry-After`. The server of an application is recognized here, see [Server-rendered applications](#server-rendered-applications).
 4. **API key** in the `apikey` header (except on keyless routes, see Routes, where no token is verified or forwarded): `anon` key (public clients) or `service_role` (trusted servers); otherwise 401 `invalid_api_key`. The `service_role` key is refused in a `?apikey=` parameter on every route, even next to a header, with 401 `invalid_api_key` and reason `key_not_allowed_in_query`, and the request is not forwarded: proxy and CDN access logs record URLs, and this key bypasses row-level security. Server code sets the header on the WebSocket handshake instead.
-5. **User token**: an `Authorization: Bearer` that differs from the API key is verified as a baseveo-auth access token: hybrid ML-DSA-65 + Ed25519 signature, with one of the keys in `JWT_PUBLIC_KEYS`; if invalid, 401 `invalid_token`. The gateway only has public keys: it cannot forge a token.
+5. **User token**: an `Authorization: Bearer` that differs from the API key is verified as a baseveo-auth access token: hybrid ML-DSA-65 + Ed25519 signature, with one of the keys in `JWT_PUBLIC_KEYS`; if invalid, 401 `invalid_token`. The gateway only has public keys: it cannot forge a token. The value of a server-rendered application is a session credential instead, checked by auth.
 6. **Required role**: a restricted route (`/meta/v1`) refuses any role other than `service_role`, 403 `forbidden`.
-7. **Forwarding** to the service with `X-Baseveo-Role` (`anon`, `service_role` or `authenticated`) and, for a signed-in user, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` and `X-Baseveo-App-Metadata` (the token's `user_metadata` and `app_metadata` objects, as compact JSON), and `X-Baseveo-Claims` (all of the token's claims, as compact JSON). `X-Baseveo-*` headers sent by the client are removed, as is `apikey`. Each request also carries the service's secret in `X-Baseveo-Gateway-Secret`: the service refuses any request without it (`baseveo-go/gatewayauth`). Service unreachable: 503 `service_unavailable`. Service that has the whole request and does not start its answer within `UPSTREAM_TIMEOUT`: 504 `gateway_timeout`, and its connection is closed.
+7. **Forwarding** to the service with `X-Baseveo-Role` (`anon`, `service_role` or `authenticated`) and, for a signed-in user, `X-Baseveo-User-Id`, plus `X-Baseveo-User-Metadata` and `X-Baseveo-App-Metadata` (the token's `user_metadata` and `app_metadata` objects, as compact JSON), and `X-Baseveo-Claims` (all of the token's claims, as compact JSON). `X-Baseveo-*` headers sent by the client are removed, as are `apikey`, `Cookie`, `Baseveo-*` headers and session credentials. A request of an application also carries its name in `X-Baseveo-Application`. Each request also carries the service's secret in `X-Baseveo-Gateway-Secret`: the service refuses any request without it (`baseveo-go/gatewayauth`). Service unreachable: 503 `service_unavailable`. Service that has the whole request and does not start its answer within `UPSTREAM_TIMEOUT`: 504 `gateway_timeout`, and its connection is closed.
 
 Connections: the request headers must arrive within 5 seconds, the body within `BODY_READ_TIMEOUT` (`STORAGE_BODY_READ_TIMEOUT` for storage), and an idle keep-alive connection is closed after 2 minutes.
+
+## Server-rendered applications
+
+The server of an application, a Next.js one for example, can act for the user of each page with one opaque session, without any token in the browser. [`@baseveo/ssr`](https://github.com/Baseveo/baseveo-js/tree/main/packages/ssr) sends these headers; the whole design is in [ssr-sessions.md](https://github.com/Baseveo/baseveo-docs/blob/main/ssr-sessions.md).
+
+| Header | Value |
+| --- | --- |
+| `apikey` | the `anon` key |
+| `Baseveo-Application-Key` | the application's key, one of `SSR_APPLICATION_KEYS` |
+| `Authorization` | `Bearer` and the session credential (`bvs_...`); absent for a visitor who is not signed in |
+| `Baseveo-Client-IP` | the visitor's IP address, without a port |
+
+- **Setting it up**: give each application a name and a key, `SSR_APPLICATION_KEYS=web:<key>`, with `openssl rand -base64 48`. The key belongs on the application's server only: CORS never lets a browser send it.
+- **Replacing a key**: add the new one next to the old one (`web:<old>,web:<new>`), restart the gateway, change the application, then remove the old one. The name must not change: sessions belong to it.
+- **The check**: the gateway asks auth about the credential on every request and keeps no answer, so a session that ended is refused at once by every gateway instance. When auth does not answer within 2 seconds, the answer is 503 `session_check_unavailable`. The request is never forwarded as `anon` instead.
+- **Where**: `/auth/v1`, `/rest/v1` and `/storage/v1`, with the `anon` key. Realtime takes a token of its own, from `POST /auth/v1/realtime-token`.
+- **Rate limits**: a visitor has the same limits as any client, counted by `Baseveo-Client-IP`. Without that header, only the limits of the application apply. Every other client's `Baseveo-Client-IP` is ignored.
+
+The application's server calls the gateway directly or through a reverse proxy, over TLS unless both are on the same private network.
 
 ## Errors
 
@@ -54,7 +75,12 @@ Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` 
 | --- | --- | --- | --- |
 | 404 | `not_found` | `unknown_service` | `expected` lists the prefixes of the enabled services |
 | 404 | `service_disabled` | | the profile leaves this service out, see [Profiles](#profiles); `expected` lists the prefixes of the enabled ones |
-| 429 | `rate_limited` | `request_limit`, or `sign_in_limit` on strictly limited routes | `Retry-After`, and the delay in the message |
+| 429 | `rate_limited` | `request_limit`, or `sign_in_limit` on strictly limited routes; `application_limit` for a whole server-rendered application | `Retry-After`, and the delay in the message |
+| 404 | `not_found` | `unknown_route` | a route that auth keeps for the gateway |
+| 400 | `invalid_request` | `missing_application_key`, `conflicting_credentials` (a session with the `service_role` key, or for a service that does not take one), `invalid_client_ip` | see [Server-rendered applications](#server-rendered-applications) |
+| 401 | `invalid_application` | `unknown_application_key` | |
+| 401 | `invalid_session` | `unknown_session`, `session_expired`, `session_revoked`, `session_replaced` | auth's answer |
+| 503 | `session_check_unavailable` | | auth did not say whether the session is valid: keep it and try again. The log line is `session check failed` |
 | 401 | `invalid_api_key` | `missing_api_key` (absent, or in the URL of a route that only reads it from the header), `unknown_api_key`, `key_not_allowed_in_query` (`service_role` key in the URL: send it in the `apikey` header) | `parameter` is `apikey` |
 | 401 | `invalid_token` | `token_expired` (genuine but expired token: refresh the session), `invalid_token` | `WWW-Authenticate: Bearer error="invalid_token"` |
 | 403 | `forbidden` | `role_not_allowed` | `expected` gives the required role |
@@ -79,6 +105,9 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Internal addresses of the services |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute and per client IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Same, on the strictly limited routes: sign-in, sign-up, email codes and second factor codes |
+| `SSR_APPLICATION_KEYS` | none | Keys of server-rendered applications, as `name:key` pairs separated by commas; at most 2 keys for a name. A name has lowercase letters, digits, `-` and `_`, 63 at most. A key has at least 32 bytes and differs from every other key and secret. Without any, their sessions are off |
+| `SSR_APPLICATION_RATE_LIMIT_PER_MINUTE` | `60000` | Requests per minute of a whole application |
+| `SSR_APPLICATION_AUTH_RATE_LIMIT_PER_MINUTE` | `600` | Same, on the strictly limited routes |
 | `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 clients are counted by network: addresses that share their first this many bits (1 to 128) share one limit, since one subscriber usually holds a whole /64. IPv4 clients, also when they arrive as IPv4-mapped IPv6, are counted by address |
 | `BODY_READ_TIMEOUT` | `30s` | How long a client may take to send a request body, counted from the start of the request, on every route but storage; beyond it, 408 `request_timeout`. See `UPSTREAM_TIMEOUT` for the answer |
 | `STORAGE_BODY_READ_TIMEOUT` | `1h` | Same on `/storage/v1`, longer for file uploads: raise it if your users upload large files over slow links |

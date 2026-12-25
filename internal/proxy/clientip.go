@@ -15,6 +15,11 @@ func (handler *Handler) clientKey(request *http.Request) string {
 	if !valid {
 		return peerHost(request)
 	}
+	return handler.addressKey(client)
+}
+
+// addressKey gives what client is counted by.
+func (handler *Handler) addressKey(client netip.Addr) string {
 	if client.Is4() {
 		return client.String()
 	}

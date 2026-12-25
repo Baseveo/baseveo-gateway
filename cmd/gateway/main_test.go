@@ -208,3 +208,23 @@ func TestAWebSocketOutlivesTheTimeoutOfTheAnswer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "still here\n", line)
 }
+
+func TestTheServicesThatTakeASession(t *testing.T) {
+	var accepting []string
+	for _, route := range routes(config.Config{Profile: config.ProfileFull}) {
+		if route.AcceptsSessions {
+			accepting = append(accepting, route.Prefix)
+		}
+	}
+
+	assert.Equal(t, []string{"/auth/v1", "/rest/v1", "/storage/v1"}, accepting)
+}
+
+func TestTheInternalRoutesOfAuthDoNotExistForClients(t *testing.T) {
+	gateway := startGateway(t, config.ProfileFull, "http://127.0.0.1:1", time.Second)
+
+	status, body := get(t, gateway+"/auth/v1/internal/sessions/resolve", serviceRoleKey)
+
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "not_found", body.Error)
+}

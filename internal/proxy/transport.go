@@ -21,7 +21,10 @@ func NewTransport(responseTimeout time.Duration) *http.Transport {
 		TLSHandshakeTimeout:   connectTimeout,
 		ResponseHeaderTimeout: responseTimeout,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
+		// Each service is one host. The default of 2 idle connections for each would open and close
+		// one for nearly every request under load.
+		MaxIdleConns:          500,
+		MaxIdleConnsPerHost:   100,
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
