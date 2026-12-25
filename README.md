@@ -71,7 +71,7 @@ The application's server calls the gateway directly or through a reverse proxy, 
 
 ## Edge functions
 
-`/functions/v1/{name}` calls a function of the project. The contract is [`functions.md`](https://github.com/Baseveo/baseveo-docs/blob/main/functions.md) in `baseveo-docs`.
+`/functions/v1/{name}` calls a function of the project. The contract is [`functions.md`](https://github.com/Baseveo/baseveo-functions/blob/main/functions.md) in `baseveo-functions`.
 
 - **Who may call** is a setting of the function, which its service applies. The gateway checks every credential that comes with the call and refuses a bad one, then says in `X-Baseveo-Key-Role` which key it saw: `anon`, `service_role` or `none`.
 - **Without an API key**, the call goes to the service as `anon`, for the webhooks of other services. Its `Authorization` header is not checked: it is the provider's own. A key or a session of this project there gets 401. The rest of the service (`admin`, `executions`, probes) always needs a key.
