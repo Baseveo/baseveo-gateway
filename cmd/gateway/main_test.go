@@ -37,13 +37,14 @@ func startGateway(t *testing.T, profile config.Profile, upstream string, timeout
 	server := httptest.NewServer(proxy.New(proxy.Dependencies{
 		Routes: routes(config.Config{
 			Profile:         profile,
-			Upstreams:       config.Upstreams{Auth: address, Rest: address, Realtime: address, Storage: address, Meta: address},
+			Upstreams:       config.Upstreams{Auth: address, Rest: address, Realtime: address, Storage: address, Meta: address, Functions: address},
 			BodyReadTimeout: 200 * time.Millisecond, StorageBodyReadTimeout: 200 * time.Millisecond,
 		}),
-		APIKeys:       apikey.NewKeys(anonKey, serviceRoleKey),
-		Limiter:       ratelimit.New(1000, time.Now),
-		StrictLimiter: ratelimit.New(1000, time.Now),
-		Transport:     transport,
+		APIKeys:        apikey.NewKeys(anonKey, serviceRoleKey),
+		Limiter:        ratelimit.New(1000, time.Now),
+		StrictLimiter:  ratelimit.New(1000, time.Now),
+		KeylessLimiter: ratelimit.New(1000, time.Now),
+		Transport:      transport,
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
@@ -217,7 +218,7 @@ func TestTheServicesThatTakeASession(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, []string{"/auth/v1", "/rest/v1", "/storage/v1"}, accepting)
+	assert.Equal(t, []string{"/auth/v1", "/rest/v1", "/storage/v1", "/functions/v1"}, accepting)
 }
 
 func TestTheInternalRoutesOfAuthDoNotExistForClients(t *testing.T) {

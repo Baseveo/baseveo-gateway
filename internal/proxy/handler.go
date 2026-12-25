@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,6 +92,10 @@ type Route struct {
 	// AcceptsSessions is for services that take the session credential of a server-rendered
 	// application.
 	AcceptsSessions bool
+	// RunsFunctions is for the service of edge functions. A call needs no API key: the service
+	// applies the access rule of the function, and gets KeyRoleHeader for that. The function acts as
+	// its caller, so the user's access token stays in Authorization, and a session becomes one.
+	RunsFunctions bool
 	// BodyReadTimeout is how long a client may take to send its request body, counted from the
 	// start of the request; a client that is slower gets 408 instead of holding a connection
 	// open. Zero means no limit. Requests without a body, WebSocket handshakes included, get no
@@ -111,6 +116,8 @@ type AccessTokenVerifier interface {
 // SessionChecker asks auth who holds a session credential, see session.Checker.
 type SessionChecker interface {
 	Check(ctx context.Context, application, credential string) (accesstoken.Claims, error)
+	// CheckForFunction also gives a short access token of the user.
+	CheckForFunction(ctx context.Context, application, credential string) (accesstoken.Claims, string, error)
 }
 
 // Dependencies are the collaborators of a Handler.
@@ -128,7 +135,15 @@ type Dependencies struct {
 	// the limits of its visitors.
 	ApplicationLimiter       RateLimiter
 	ApplicationStrictLimiter RateLimiter
-	CORS                     cors.Policy
+	// FunctionsKey marks the calls that edge functions make, see FunctionsKey. Empty without
+	// functions: the two limiters below, which count these calls, are not used then.
+	FunctionsKey           string
+	FunctionsLimiter       RateLimiter
+	FunctionsStrictLimiter RateLimiter
+	// KeylessLimiter bounds the calls of functions without API key, for each client address, so
+	// that they do not use up the limit of the application's own requests.
+	KeylessLimiter RateLimiter
+	CORS           cors.Policy
 	// TrustedProxies are the reverse proxies in front of the gateway. A request from one of them
 	// is counted against the client address it gives in X-Forwarded-For; any other request is
 	// counted against its TCP peer address, whatever headers it carries.
@@ -204,7 +219,13 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 
 	limitBodyReadTime(writer, request, route.BodyReadTimeout)
 
-	applicationName, answered := handler.limit(writer, request, route.isStrict(cleanPath))
+	functionDepth, calledByFunction := handler.fromFunction(request)
+	keylessCall := route.isKeylessCall(cleanPath) && request.Header.Get("Apikey") == "" && !request.URL.Query().Has("apikey")
+	perClient := handler.dependencies.Limiter
+	if keylessCall {
+		perClient = handler.dependencies.KeylessLimiter
+	}
+	applicationName, answered := handler.limit(writer, request, perClient, route.isStrict(cleanPath), calledByFunction)
 	if answered {
 		return
 	}
@@ -226,7 +247,13 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	var callerRole, callerUserID string
 	var callerMetadata map[string]string
-	if presentedKey == "" && route.allowsKeyless(request.Method, cleanPath) {
+	keyRole := keyRoleNone
+	if keylessCall {
+		if !handler.acceptKeylessCall(writer, request) {
+			return
+		}
+		callerRole = apikey.RoleAnon
+	} else if presentedKey == "" && route.allowsKeyless(request.Method, cleanPath) {
 		// No token is checked or forwarded: the request runs as anon whatever it carries.
 		callerRole = apikey.RoleAnon
 		request.Header.Del("Authorization")
@@ -236,7 +263,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			httperror.Write(writer, http.StatusUnauthorized, apiKeyError(request, presentedKey))
 			return
 		}
-		callerRole = role
+		callerRole, keyRole = role, role
 
 		// Clients that are not signed in send their API key as bearer token; only other values
 		// are user tokens to verify.
@@ -248,7 +275,12 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			bearer, present = "", true
 		}
 		switch {
-		case !present || bearer == presentedKey:
+		case !present:
+		case bearer == presentedKey:
+			if route.RunsFunctions {
+				// It can be the service_role key, which a function never gets from a caller.
+				request.Header.Del("Authorization")
+			}
 		case applicationName != "" || strings.HasPrefix(bearer, session.CredentialPrefix):
 			claims, checked := handler.checkSession(writer, request, route.Route, applicationName, callerRole, bearer)
 			if !checked {
@@ -291,6 +323,12 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		}
 	}
 	request.Header.Set(RoleHeader, callerRole)
+	if route.RunsFunctions {
+		request.Header.Set(KeyRoleHeader, keyRole)
+		if calledByFunction {
+			request.Header.Set(FunctionDepthHeader, strconv.Itoa(functionDepth))
+		}
+	}
 	if applicationName != "" {
 		request.Header.Set(ApplicationHeader, applicationName)
 	}

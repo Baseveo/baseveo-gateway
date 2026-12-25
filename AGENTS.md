@@ -15,7 +15,7 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 
 ## Structure
 
-- `internal/proxy`: the pipeline (CORS, routing, limit, key, token, forwarding) and the identity headers; `application.go` holds the part of server-rendered applications
+- `internal/proxy`: the pipeline (CORS, routing, limit, key, token, forwarding) and the identity headers; `application.go` holds the part of server-rendered applications, `functions.go` the part of edge functions
 - `internal/apikey`: recognizing the `anon` and `service_role` keys
 - `internal/accesstoken`: verifying baseveo-auth access tokens with the public keys, around baseveo-go's `accesstoken` package
 - `internal/application`: recognizing the keys of server-rendered applications

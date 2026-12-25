@@ -57,6 +57,27 @@ func TestCheckAsksTheInternalRoute(t *testing.T) {
 	assert.NotContains(t, received.Header, "Idempotency-Key")
 }
 
+func TestAFunctionGetsAnAccessToken(t *testing.T) {
+	var body string
+	answer := goodClaims[:len(goodClaims)-1] + `,"access_token":"short-token"}`
+	checker := newChecker(t, func(writer http.ResponseWriter, request *http.Request) {
+		content, _ := io.ReadAll(request.Body)
+		body = string(content)
+		_, _ = io.WriteString(writer, answer)
+	})
+
+	claims, token, err := checker.CheckForFunction(t.Context(), "web", credential)
+
+	require.NoError(t, err)
+	assert.Equal(t, "user-1", claims.Subject)
+	assert.Equal(t, "short-token", token)
+	assert.JSONEq(t, `{"credential":"`+credential+`","access_token":true}`, body)
+
+	answer = goodClaims
+	_, _, err = checker.CheckForFunction(t.Context(), "web", credential)
+	require.ErrorIs(t, err, session.ErrUnavailable, "a function must not take a signed-in user for a visitor")
+}
+
 func TestCheckPassesOnTheRefusalsOfAuth(t *testing.T) {
 	for _, reason := range []string{"unknown_session", "session_expired", "session_revoked", "session_replaced"} {
 		t.Run(reason, func(t *testing.T) {

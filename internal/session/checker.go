@@ -70,26 +70,51 @@ func NewChecker(upstream *url.URL, secret string, transport http.RoundTripper) *
 // *RefusedError when auth refuses the credential, and an error that wraps ErrUnavailable when auth
 // did not answer in time or answered anything else, as a version without sessions does.
 func (checker *Checker) Check(ctx context.Context, application, credential string) (accesstoken.Claims, error) {
-	ctx, cancel := context.WithTimeout(ctx, CheckTimeout)
-	defer cancel()
-	claims, err := checker.ask(ctx, application, credential)
-	if refused, isRefusal := errors.AsType[*RefusedError](err); isRefusal {
-		return accesstoken.Claims{}, refused
-	}
-	if err != nil {
-		return accesstoken.Claims{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return claims, nil
+	answer, err := checker.check(ctx, application, question{Credential: credential})
+	return answer.Claims, err
 }
 
-func (checker *Checker) ask(ctx context.Context, application, credential string) (accesstoken.Claims, error) {
-	body, err := json.Marshal(map[string]string{"credential": credential})
+// CheckForFunction does the same for a call that goes to an edge function, and gives an access
+// token of a few minutes with which the function acts for the user.
+func (checker *Checker) CheckForFunction(ctx context.Context, application, credential string) (accesstoken.Claims, string, error) {
+	answer, err := checker.check(ctx, application, question{Credential: credential, AccessToken: true})
+	return answer.Claims, answer.AccessToken, err
+}
+
+type question struct {
+	Credential  string `json:"credential"`
+	AccessToken bool   `json:"access_token,omitempty"`
+}
+
+type resolved struct {
+	Claims      accesstoken.Claims `json:"claims"`
+	AccessToken string             `json:"access_token"`
+}
+
+func (checker *Checker) check(ctx context.Context, application string, asked question) (resolved, error) {
+	ctx, cancel := context.WithTimeout(ctx, CheckTimeout)
+	defer cancel()
+	answer, err := checker.ask(ctx, application, asked)
+	if err == nil && asked.AccessToken && answer.AccessToken == "" {
+		err = errors.New("auth gave no access token: its version is older than the gateway's")
+	}
+	if refused, isRefusal := errors.AsType[*RefusedError](err); isRefusal {
+		return resolved{}, refused
+	}
 	if err != nil {
-		return accesstoken.Claims{}, fmt.Errorf("encode request: %w", err)
+		return resolved{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return answer, nil
+}
+
+func (checker *Checker) ask(ctx context.Context, application string, asked question) (resolved, error) {
+	body, err := json.Marshal(asked)
+	if err != nil {
+		return resolved{}, fmt.Errorf("encode request: %w", err)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, checker.address, bytes.NewReader(body))
 	if err != nil {
-		return accesstoken.Claims{}, fmt.Errorf("create request: %w", err)
+		return resolved{}, fmt.Errorf("create request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Baseveo-Gateway-Secret", checker.secret)
@@ -104,12 +129,12 @@ func (checker *Checker) ask(ctx context.Context, application, credential string)
 
 	response, err := checker.client.Do(request)
 	if err != nil {
-		return accesstoken.Claims{}, err
+		return resolved{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	answer, err := io.ReadAll(io.LimitReader(response.Body, maximumAnswerBytes))
 	if err != nil {
-		return accesstoken.Claims{}, fmt.Errorf("read answer: %w", err)
+		return resolved{}, fmt.Errorf("read answer: %w", err)
 	}
 
 	switch response.StatusCode {
@@ -123,24 +148,22 @@ func (checker *Checker) ask(ctx context.Context, application, credential string)
 		}
 		// Auth also answers 401 to a wrong gateway secret, which says nothing about the session.
 		if json.Unmarshal(answer, &refusal) == nil && refusal.Error == "invalid_session" && slices.Contains(refusals, refusal.Reason) {
-			return accesstoken.Claims{}, &RefusedError{Reason: refusal.Reason, Message: refusal.Message}
+			return resolved{}, &RefusedError{Reason: refusal.Reason, Message: refusal.Message}
 		}
 	}
-	return accesstoken.Claims{}, fmt.Errorf("auth answered %d", response.StatusCode)
+	return resolved{}, fmt.Errorf("auth answered %d", response.StatusCode)
 }
 
-func readClaims(answer []byte) (accesstoken.Claims, error) {
-	var body struct {
-		Claims accesstoken.Claims `json:"claims"`
-	}
+func readClaims(answer []byte) (resolved, error) {
+	var body resolved
 	if err := json.Unmarshal(answer, &body); err != nil {
 		// The error of encoding/json can quote the claims.
-		return accesstoken.Claims{}, errors.New("auth gave unreadable claims")
+		return resolved{}, errors.New("auth gave unreadable claims")
 	}
 	if body.Claims.Subject == "" || body.Claims.SessionID == "" || body.Claims.Role != accesstoken.Role {
-		return accesstoken.Claims{}, errors.New("auth gave claims without a signed-in user")
+		return resolved{}, errors.New("auth gave claims without a signed-in user")
 	}
-	return body.Claims, nil
+	return body, nil
 }
 
 type requestIDKey struct{}

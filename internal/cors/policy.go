@@ -4,6 +4,7 @@ package cors
 import (
 	"net/http"
 	"slices"
+	"strings"
 )
 
 const (
@@ -13,8 +14,9 @@ const (
 	// the schema of a rest request.
 	allowedHeaders = "Authorization, Apikey, Content-Type, Prefer, Range, Cache-Control, X-Metadata, X-Upsert, Accept-Profile, Content-Profile"
 	// X-Request-Id is proxy.RequestIDHeader: a browser app needs it to report a failure.
-	// Content-Profile names the schema rest served.
-	exposedHeaders = "Content-Range, Content-Profile, Retry-After, X-Request-Id"
+	// Content-Profile names the schema rest served, Baseveo-Function-Version the version of an edge
+	// function that answered, and Preference-Applied says that it runs in the background.
+	exposedHeaders = "Content-Range, Content-Profile, Retry-After, X-Request-Id, Baseveo-Function-Version, Preference-Applied"
 	// preflightMaxAge lets browsers reuse a preflight answer for ten minutes.
 	preflightMaxAge = "600"
 )
@@ -23,11 +25,16 @@ const (
 type Policy struct {
 	allowAnyOrigin bool
 	origins        []string
+	allowedHeaders string
 }
 
-// NewPolicy allows the listed origins; "*" allows any origin. An empty list allows none.
-func NewPolicy(origins []string) Policy {
-	return Policy{allowAnyOrigin: slices.Contains(origins, "*"), origins: origins}
+// NewPolicy allows the listed origins; "*" allows any origin. An empty list allows none. headers
+// are request headers of the applications, for their edge functions, on top of Baseveo's own.
+func NewPolicy(origins []string, headers ...string) Policy {
+	return Policy{
+		allowAnyOrigin: slices.Contains(origins, "*"), origins: origins,
+		allowedHeaders: strings.Join(append([]string{allowedHeaders}, headers...), ", "),
+	}
 }
 
 // Apply adds the CORS headers for an allowed origin. It answers preflight requests itself and
@@ -44,7 +51,7 @@ func (policy Policy) Apply(writer http.ResponseWriter, request *http.Request) bo
 		writer.Header().Set("Access-Control-Expose-Headers", exposedHeaders)
 		if isPreflight {
 			writer.Header().Set("Access-Control-Allow-Methods", allowedMethods)
-			writer.Header().Set("Access-Control-Allow-Headers", allowedHeaders)
+			writer.Header().Set("Access-Control-Allow-Headers", policy.allowedHeaders)
 			writer.Header().Set("Access-Control-Max-Age", preflightMaxAge)
 		}
 	}

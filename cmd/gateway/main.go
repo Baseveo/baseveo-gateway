@@ -71,7 +71,10 @@ func run() error {
 	strictLimiter := ratelimit.New(settings.AuthRateLimitPerMinute, time.Now)
 	applicationLimiter := ratelimit.New(settings.ApplicationRateLimitPerMinute, time.Now)
 	applicationStrictLimiter := ratelimit.New(settings.ApplicationAuthRateLimitPerMinute, time.Now)
-	go sweepPeriodically(signalContext, limiter, strictLimiter, applicationLimiter, applicationStrictLimiter)
+	functionsLimiter := ratelimit.New(settings.FunctionsRateLimitPerMinute, time.Now)
+	functionsStrictLimiter := ratelimit.New(settings.FunctionsAuthRateLimitPerMinute, time.Now)
+	keylessLimiter := ratelimit.New(settings.KeylessRateLimitPerMinute, time.Now)
+	go sweepPeriodically(signalContext, limiter, strictLimiter, applicationLimiter, applicationStrictLimiter, functionsLimiter, functionsStrictLimiter, keylessLimiter)
 	transport := proxy.NewTransport(settings.UpstreamTimeout)
 
 	gateway := proxy.New(proxy.Dependencies{
@@ -84,7 +87,11 @@ func run() error {
 		Sessions:                 session.NewChecker(settings.Upstreams.Auth, settings.ServiceSecrets.Auth, transport),
 		ApplicationLimiter:       applicationLimiter,
 		ApplicationStrictLimiter: applicationStrictLimiter,
-		CORS:                     cors.NewPolicy(settings.CORSAllowedOrigins),
+		FunctionsKey:             proxy.FunctionsKey(settings.ServiceSecrets.Functions),
+		FunctionsLimiter:         functionsLimiter,
+		FunctionsStrictLimiter:   functionsStrictLimiter,
+		KeylessLimiter:           keylessLimiter,
+		CORS:                     cors.NewPolicy(settings.CORSAllowedOrigins, settings.CORSAllowedHeaders...),
 		TrustedProxies:           settings.TrustedProxies,
 		// One subscriber usually holds a whole IPv6 network, so the limits count networks.
 		IPv6RateLimitPrefixBits: settings.IPv6RateLimitPrefixBits,
@@ -110,7 +117,7 @@ func run() error {
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "address", address, "profile", settings.Profile)
+		slog.Info("listening", "address", address, "profile", settings.Profile, "functions", settings.ServiceSecrets.Functions != "")
 		serverErrors <- server.ListenAndServe()
 	}()
 
@@ -159,6 +166,10 @@ func routes(settings config.Config) []proxy.Route {
 			BodyReadTimeout: settings.StorageBodyReadTimeout,
 		},
 		{Prefix: "/meta/v1", Disabled: !settings.Profile.Runs(config.Meta), Upstream: settings.Upstreams.Meta, Secret: settings.ServiceSecrets.Meta, RequiredRole: apikey.RoleServiceRole, BodyReadTimeout: settings.BodyReadTimeout},
+		{
+			Prefix: "/functions/v1", Disabled: settings.ServiceSecrets.Functions == "", Upstream: settings.Upstreams.Functions, Secret: settings.ServiceSecrets.Functions,
+			RunsFunctions: true, AcceptsSessions: true, AcceptsAPIKeyInQuery: true, BodyReadTimeout: settings.BodyReadTimeout,
+		},
 	}
 }
 

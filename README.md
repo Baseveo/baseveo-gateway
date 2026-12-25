@@ -13,6 +13,7 @@ Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-servi
 | `/realtime/v1` | realtime | also accepts the `anon` key as a `?apikey=` parameter, since browsers cannot set a header on a WebSocket; the `service_role` key goes in the header only (see API key below) |
 | `/storage/v1` | storage | `GET` and `HEAD` under `/storage/v1/public/` and `/storage/v1/sign/`, and `PUT` under `/storage/v1/upload/sign/`, go through without a key, as `anon`: links and `<img>` cannot send headers, and a signed URL carries its own permission |
 | `/meta/v1` | meta | `service_role` key only, without a user token: 403 otherwise |
+| `/functions/v1` | functions | off unless `FUNCTIONS_SERVICE_SECRET` is set, see [Edge functions](#edge-functions) |
 
 Nothing under `/auth/v1/internal/` exists for clients, whatever their key: 404 `not_found`. Auth keeps these routes for the gateway.
 
@@ -33,6 +34,7 @@ The prefix is removed before forwarding: `/auth/v1/token` reaches auth as `/toke
 
 - **A service left out** answers 404 `service_disabled` on its whole prefix. Nothing is sent to it, and its secret and its URL are not read: they can stay in the environment from a larger profile.
 - **A service of the profile** needs its secret: the gateway refuses to start when it is missing, too short or shared, and never drops a service by itself.
+- **Edge functions** belong to no profile: `FUNCTIONS_SERVICE_SECRET` turns them on in any of them. Without it, `/functions/v1` answers 404 `service_disabled`.
 - **Any other name**, in capitals for example, stops the gateway at start-up.
 
 ## What each request goes through
@@ -67,6 +69,17 @@ The server of an application, a Next.js one for example, can act for the user of
 
 The application's server calls the gateway directly or through a reverse proxy, over TLS unless both are on the same private network.
 
+## Edge functions
+
+`/functions/v1/{name}` calls a function of the project. The contract is [`functions.md`](https://github.com/Baseveo/baseveo-docs/blob/main/functions.md) in `baseveo-docs`.
+
+- **Who may call** is a setting of the function, which its service applies. The gateway checks every credential that comes with the call and refuses a bad one, then says in `X-Baseveo-Key-Role` which key it saw: `anon`, `service_role` or `none`.
+- **Without an API key**, the call goes to the service as `anon`, for the webhooks of other services. Its `Authorization` header is not checked: it is the provider's own. A key or a session of this project there gets 401. The rest of the service (`admin`, `executions`, probes) always needs a key.
+- **A signed-in user's** access token stays in `Authorization`: the function calls the API as that user. For the session of a server-rendered application, auth gives an access token of 5 minutes at most in its place.
+- **The `service_role` key** never reaches a function, even in `Authorization`.
+- **What functions call**: they reach the API through this gateway, all from the address of their service. The service marks these calls with `Baseveo-Functions-Key`, derived from `FUNCTIONS_SERVICE_SECRET`. They then have their own limit, and `X-Baseveo-Function-Depth` says how many functions called each other. Any other `Baseveo-Function-*` header is removed.
+- **The path** is normalized like any other: `a//b/../c` reaches the function as `a/c`.
+
 ## Errors
 
 Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` when they have a value. Every error response carries `X-Content-Type-Options: nosniff`.
@@ -75,7 +88,7 @@ Error format: `{"error", "message"}`, plus `reason`, `parameter` and `expected` 
 | --- | --- | --- | --- |
 | 404 | `not_found` | `unknown_service` | `expected` lists the prefixes of the enabled services |
 | 404 | `service_disabled` | | the profile leaves this service out, see [Profiles](#profiles); `expected` lists the prefixes of the enabled ones |
-| 429 | `rate_limited` | `request_limit`, or `sign_in_limit` on strictly limited routes; `application_limit` for a whole server-rendered application | `Retry-After`, and the delay in the message |
+| 429 | `rate_limited` | `request_limit`, or `sign_in_limit` on strictly limited routes; `application_limit` for a whole server-rendered application; `functions_limit` for the calls that functions make | `Retry-After`, and the delay in the message |
 | 404 | `not_found` | `unknown_route` | a route that auth keeps for the gateway |
 | 400 | `invalid_request` | `missing_application_key`, `conflicting_credentials` (a session with the `service_role` key, or for a service that does not take one), `invalid_client_ip` | see [Server-rendered applications](#server-rendered-applications) |
 | 401 | `invalid_application` | `unknown_application_key` | |
@@ -100,6 +113,11 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `ANON_KEY` | required, at least 32 bytes | Public key, distributed to client applications |
 | `SERVICE_ROLE_KEY` | required, at least 32 bytes, different from `ANON_KEY` | Secret key, for servers only |
 | `AUTH_SERVICE_SECRET`, `REST_SERVICE_SECRET`, `REALTIME_SERVICE_SECRET`, `STORAGE_SERVICE_SECRET`, `META_SERVICE_SECRET` | required for the services of the profile, at least 32 bytes, all different from each other and from the keys | Secret sent to each service; each one only knows its own (that service's `GATEWAY_SECRET`) |
+| `FUNCTIONS_SERVICE_SECRET` | none | Turns edge functions on; same rules as the other secrets |
+| `FUNCTIONS_URL` | `http://functions:8006` | Internal address of their service |
+| `FUNCTIONS_RATE_LIMIT_PER_MINUTE` | `60000` | Requests per minute that all functions together send to the API |
+| `FUNCTIONS_AUTH_RATE_LIMIT_PER_MINUTE` | `600` | Same, on the strictly limited routes |
+| `FUNCTIONS_KEYLESS_RATE_LIMIT_PER_MINUTE` | `600` | Calls of functions without an API key, per minute and per client IP, apart from `RATE_LIMIT_PER_MINUTE` |
 | `BASEVEO_PROFILE` | `full` | Services that run behind the gateway: `auth`, `api`, `backend` or `full`, see [Profiles](#profiles) |
 | `JWT_ISSUER` | `baseveo-auth` | Expected `iss` claim |
 | `AUTH_URL`, `REST_URL`, `REALTIME_URL`, `STORAGE_URL`, `META_URL` | `http://auth:8001`, `http://rest:8002`, `http://realtime:8003`, `http://storage:8004`, `http://meta:8005` | Internal addresses of the services |
@@ -114,6 +132,7 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `UPSTREAM_TIMEOUT` | `3m` | How long a service may take to start its answer, once it has the whole request; beyond it, 504 `gateway_timeout`. An answer that has started, a download or a WebSocket for example, has no time limit. Keep it above meta's `QUERY_TIMEOUT` (2 minutes by default), or long queries of the SQL editor get this error instead of their own |
 | `TRUSTED_PROXIES` | none | Reverse proxies in front of the gateway, as IP addresses or CIDR ranges, comma-separated (`172.16.0.0/12,fd00::/8`); see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `CORS_ALLOWED_ORIGINS` | none | Allowed origins, comma-separated; `*` for all |
+| `CORS_ALLOWED_HEADERS` | none | Request headers of your applications that browsers may send, on top of Baseveo's own, comma-separated: `X-Idempotency-Key` for example |
 | `PORT` | `8000` | Listening port |
 
 The gateway refuses to start when a key or a service secret contains `change-me`, in any case: those are the example values of `compose/.env.example`. Generate each one with `openssl rand -base64 48`.

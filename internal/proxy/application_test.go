@@ -49,6 +49,11 @@ func (sessions *fakeSessions) Check(_ context.Context, applicationName, credenti
 	return claims, err
 }
 
+func (sessions *fakeSessions) CheckForFunction(ctx context.Context, applicationName, credential string) (accesstoken.Claims, string, error) {
+	claims, err := sessions.Check(ctx, applicationName, credential)
+	return claims, "short-token", err
+}
+
 func signedIn() *fakeSessions {
 	return &fakeSessions{claims: `{"sub":"user-1","session_id":"session-1","role":"authenticated","aal":"aal2","app_metadata":{"plan":"pro"}}`}
 }

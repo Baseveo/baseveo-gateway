@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/baseveo/baseveo-gateway/internal/accesstoken"
 	"github.com/baseveo/baseveo-gateway/internal/apikey"
 	"github.com/baseveo/baseveo-gateway/internal/session"
 	"github.com/baseveo/baseveo-go/httperror"
@@ -29,19 +30,28 @@ const (
 // The request of an application counts for the visitor it names and for the application. Any
 // other counts for its client address, a wrong application key included, so that guessing one is
 // limited too.
-func (handler *Handler) limit(writer http.ResponseWriter, request *http.Request, strict bool) (applicationName string, answered bool) {
+//
+// The calls of edge functions all come from one address: they count together, apart from everyone's.
+func (handler *Handler) limit(writer http.ResponseWriter, request *http.Request, perClient RateLimiter, strict, calledByFunction bool) (applicationName string, answered bool) {
 	key, visitor := request.Header.Get(applicationKeyHeader), request.Header.Get(clientIPHeader)
 	request.Header.Del(applicationKeyHeader)
 	request.Header.Del(clientIPHeader)
 
-	perClient, perApplication, reason, attempts := handler.dependencies.Limiter, handler.dependencies.ApplicationLimiter, "request_limit", "requests"
+	perApplication, forFunctions, reason, attempts := handler.dependencies.ApplicationLimiter, handler.dependencies.FunctionsLimiter, "request_limit", "requests"
 	if strict {
-		perClient, perApplication, reason, attempts = handler.dependencies.StrictLimiter, handler.dependencies.ApplicationStrictLimiter, "sign_in_limit", "sign-in attempts"
+		perClient, perApplication, forFunctions, reason, attempts = handler.dependencies.StrictLimiter, handler.dependencies.ApplicationStrictLimiter, handler.dependencies.FunctionsStrictLimiter, "sign_in_limit", "sign-in attempts"
 	}
 
 	name, known := "", false
 	if key != "" {
 		name, known = handler.dependencies.Applications.Identify(key)
+	}
+	if !known && calledByFunction && key == "" {
+		if allowed, retryAfter := forFunctions.Allow(functionsClient); !allowed {
+			writeRateLimited(writer, "functions_limit", "too many "+attempts+" from the functions of this project", retryAfter)
+			return "", true
+		}
+		return "", false
 	}
 	if !known {
 		if allowed, retryAfter := perClient.Allow(handler.clientKey(request)); !allowed {
@@ -120,7 +130,18 @@ func (handler *Handler) checkSession(writer http.ResponseWriter, request *http.R
 
 	requestID := request.Header.Get(RequestIDHeader)
 	startedAt := time.Now()
-	claims, err := handler.dependencies.Sessions.Check(session.WithRequestID(request.Context(), requestID), applicationName, credential)
+	checking := session.WithRequestID(request.Context(), requestID)
+	var claims accesstoken.Claims
+	var err error
+	if route.RunsFunctions {
+		var token string
+		claims, token, err = handler.dependencies.Sessions.CheckForFunction(checking, applicationName, credential)
+		if err == nil {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+	} else {
+		claims, err = handler.dependencies.Sessions.Check(checking, applicationName, credential)
+	}
 	if refused, isRefusal := errors.AsType[*session.RefusedError](err); isRefusal {
 		httperror.Write(writer, http.StatusUnauthorized, httperror.Response{Error: "invalid_session", Reason: refused.Reason, Message: refused.Message})
 		return sessionUser{}, false
