@@ -23,6 +23,10 @@ const (
 	// the access rule of the function decides, not the gateway.
 	KeyRoleHeader = "X-Baseveo-Key-Role"
 	keyRoleNone   = "none"
+	// roleDeploy is the role of a deploy key. It exists for the service of functions only.
+	roleDeploy = "functions_deploy"
+	// DeployKeyHeader tells the service the name of the deploy key, for its log.
+	DeployKeyHeader = "X-Baseveo-Deploy-Key"
 	// FunctionDepthHeader counts the functions that called each other to get here.
 	FunctionDepthHeader = "X-Baseveo-Function-Depth"
 )
@@ -73,6 +77,16 @@ func (route Route) isKeylessCall(cleanPath string) bool {
 	return !serviceSegments[name]
 }
 
+// identifyDeployKey gives the name of the deploy key that request holds. A deploy key opens the
+// administration of functions only, whose service says what it may do there. It is read from the
+// header only: the logs of proxies hold the URL.
+func (handler *Handler) identifyDeployKey(route Route, request *http.Request, cleanPath string) (string, bool) {
+	if !route.RunsFunctions || !underAny(cleanPath, []string{route.Prefix + "/admin"}) {
+		return "", false
+	}
+	return handler.dependencies.DeployKeys.Identify(request.Header.Get("Apikey"))
+}
+
 // acceptKeylessCall leaves the Authorization header of a call without API key as it is: a webhook
 // may sign its calls there. It answers, and reports false, when the header holds a credential of
 // this project, which must not reach a function.
@@ -80,7 +94,8 @@ func (handler *Handler) acceptKeylessCall(writer http.ResponseWriter, request *h
 	_, value, _ := strings.Cut(request.Header.Get("Authorization"), " ")
 	value = strings.TrimSpace(value)
 	_, isKey := handler.dependencies.APIKeys.Identify(value)
-	if !isKey && !strings.HasPrefix(value, session.CredentialPrefix) {
+	_, isDeployKey := handler.dependencies.DeployKeys.Identify(value)
+	if !isKey && !isDeployKey && !strings.HasPrefix(value, session.CredentialPrefix) {
 		return true
 	}
 	httperror.Write(writer, http.StatusUnauthorized, httperror.Response{

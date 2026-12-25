@@ -77,6 +77,7 @@ The application's server calls the gateway directly or through a reverse proxy, 
 - **Without an API key**, the call goes to the service as `anon`, for the webhooks of other services. Its `Authorization` header is not checked: it is the provider's own. A key or a session of this project there gets 401. The rest of the service (`admin`, `executions`, probes) always needs a key.
 - **A signed-in user's** access token stays in `Authorization`: the function calls the API as that user. For the session of a server-rendered application, auth gives an access token of 5 minutes at most in its place.
 - **The `service_role` key** never reaches a function, even in `Authorization`.
+- **A deploy key** of `FUNCTIONS_DEPLOY_KEYS` lets a CI deploy without the `service_role` key. It works in the `apikey` header, under `/functions/v1/admin` only: everywhere else it is an unknown key. The service then allows it to list, deploy and go back, and nothing more. Whoever deploys a function can read its secrets with it: protect this key.
 - **What functions call**: they reach the API through this gateway, all from the address of their service. The service marks these calls with `Baseveo-Functions-Key`, derived from `FUNCTIONS_SERVICE_SECRET`. They then have their own limit, and `X-Baseveo-Function-Depth` says how many functions called each other. Any other `Baseveo-Function-*` header is removed.
 - **The path** is normalized like any other: `a//b/../c` reaches the function as `a/c`.
 
@@ -114,6 +115,7 @@ A token's signature is checked before its expiry: a forged token never gets `tok
 | `SERVICE_ROLE_KEY` | required, at least 32 bytes, different from `ANON_KEY` | Secret key, for servers only |
 | `AUTH_SERVICE_SECRET`, `REST_SERVICE_SECRET`, `REALTIME_SERVICE_SECRET`, `STORAGE_SERVICE_SECRET`, `META_SERVICE_SECRET` | required for the services of the profile, at least 32 bytes, all different from each other and from the keys | Secret sent to each service; each one only knows its own (that service's `GATEWAY_SECRET`) |
 | `FUNCTIONS_SERVICE_SECRET` | none | Turns edge functions on; same rules as the other secrets |
+| `FUNCTIONS_DEPLOY_KEYS` | none | Keys that only deploy edge functions, `name:key` separated by commas; same rules as `SSR_APPLICATION_KEYS`, two keys per name during a replacement |
 | `FUNCTIONS_URL` | `http://functions:8006` | Internal address of their service |
 | `FUNCTIONS_RATE_LIMIT_PER_MINUTE` | `60000` | Requests per minute that all functions together send to the API |
 | `FUNCTIONS_AUTH_RATE_LIMIT_PER_MINUTE` | `600` | Same, on the strictly limited routes |

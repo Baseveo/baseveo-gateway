@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/baseveo/baseveo-gateway/internal/application"
 	"github.com/baseveo/baseveo-gateway/internal/config"
 )
 
@@ -41,6 +42,27 @@ func TestLoadRefusesAWrongSecretOfFunctions(t *testing.T) {
 		_, err := config.Load(environment(map[string]string{"FUNCTIONS_SERVICE_SECRET": value}))
 
 		require.ErrorContains(t, err, expected)
+	}
+}
+
+func TestLoadReadsTheDeployKeysWhenFunctionsAreOn(t *testing.T) {
+	value := "ci:" + firstApplicationKey + ",ci:" + secondApplicationKey
+	settings, err := config.Load(environment(map[string]string{"FUNCTIONS_SERVICE_SECRET": functionsSecret, "FUNCTIONS_DEPLOY_KEYS": value}))
+	require.NoError(t, err)
+	assert.Equal(t, []application.Key{{Name: "ci", Value: firstApplicationKey}, {Name: "ci", Value: secondApplicationKey}}, settings.DeployKeys)
+
+	settings, err = config.Load(environment(map[string]string{"FUNCTIONS_DEPLOY_KEYS": value}))
+	require.NoError(t, err)
+	assert.Empty(t, settings.DeployKeys)
+
+	for value, expected := range map[string]string{
+		firstApplicationKey: "FUNCTIONS_DEPLOY_KEYS: item 1 must be written name:key",
+		"ci:short":          "the key of ci in FUNCTIONS_DEPLOY_KEYS must be at least 32 bytes",
+		"ci:" + requiredValues["SERVICE_ROLE_KEY"]: "must differ",
+	} {
+		_, err := config.Load(environment(map[string]string{"FUNCTIONS_SERVICE_SECRET": functionsSecret, "FUNCTIONS_DEPLOY_KEYS": value}))
+		require.ErrorContains(t, err, expected)
+		assert.NotContains(t, err.Error(), firstApplicationKey)
 	}
 }
 

@@ -91,6 +91,7 @@ func run() error {
 		FunctionsLimiter:         functionsLimiter,
 		FunctionsStrictLimiter:   functionsStrictLimiter,
 		KeylessLimiter:           keylessLimiter,
+		DeployKeys:               application.NewKeys(settings.DeployKeys),
 		CORS:                     cors.NewPolicy(settings.CORSAllowedOrigins, settings.CORSAllowedHeaders...),
 		TrustedProxies:           settings.TrustedProxies,
 		// One subscriber usually holds a whole IPv6 network, so the limits count networks.

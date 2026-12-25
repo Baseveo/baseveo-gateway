@@ -75,6 +75,8 @@ type Config struct {
 	FunctionsAuthRateLimitPerMinute int
 	// KeylessRateLimitPerMinute bounds the calls of functions without API key, per client address.
 	KeylessRateLimitPerMinute int
+	// DeployKeys let the CI of a project deploy its edge functions, and nothing else.
+	DeployKeys []application.Key
 	// CORSAllowedHeaders are the request headers of the applications, on top of Baseveo's own.
 	CORSAllowedHeaders []string
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header the rate limit reads.
@@ -129,7 +131,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	collect(err)
 	settings.AuthRateLimitPerMinute, err = positiveIntegerOr(lookup, "AUTH_RATE_LIMIT_PER_MINUTE", 30)
 	collect(err)
-	settings.ApplicationKeys, err = applicationKeys(valueOr(lookup, applicationKeysVariable, ""))
+	settings.ApplicationKeys, err = namedKeys(applicationKeysVariable, valueOr(lookup, applicationKeysVariable, ""))
 	collect(err)
 	settings.ApplicationRateLimitPerMinute, err = positiveIntegerOr(lookup, "SSR_APPLICATION_RATE_LIMIT_PER_MINUTE", 60000)
 	collect(err)
@@ -188,10 +190,15 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		settings.Upstreams.Functions, err = upstreamOr(lookup, "FUNCTIONS_URL", "http://functions:8006")
 		collect(err)
 		secrets = append(secrets, namedSecret{"FUNCTIONS_SERVICE_SECRET", settings.ServiceSecrets.Functions})
+		settings.DeployKeys, err = namedKeys(deployKeysVariable, valueOr(lookup, deployKeysVariable, ""))
+		collect(err)
 	}
 	secrets = append(secrets, namedSecret{"ANON_KEY", settings.AnonKey}, namedSecret{"SERVICE_ROLE_KEY", settings.ServiceRoleKey})
 	for _, key := range settings.ApplicationKeys {
 		secrets = append(secrets, namedSecret{"the key of " + key.Name + " in " + applicationKeysVariable, key.Value})
+	}
+	for _, key := range settings.DeployKeys {
+		secrets = append(secrets, namedSecret{"the key of " + key.Name + " in " + deployKeysVariable, key.Value})
 	}
 	for index, secret := range secrets {
 		collect(requireSecret(secret.name, secret.value))
@@ -217,25 +224,26 @@ type namedSecret struct {
 
 const (
 	applicationKeysVariable = "SSR_APPLICATION_KEYS"
-	// maximumKeysPerApplication is the current key and the one that replaces it.
-	maximumKeysPerApplication = 2
+	deployKeysVariable      = "FUNCTIONS_DEPLOY_KEYS"
+	// maximumKeysPerName is the current key and the one that replaces it.
+	maximumKeysPerName = 2
 )
 
-// applicationName is short enough for a header and a log line, and holds nothing to escape there.
-var applicationName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+// keyName is short enough for a header and a log line, and holds nothing to escape there.
+var keyName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-// applicationKeys reads name:key pairs. Its errors never quote a key.
-func applicationKeys(value string) ([]application.Key, error) {
+// namedKeys reads name:key pairs. Its errors never quote a key.
+func namedKeys(variable, value string) ([]application.Key, error) {
 	var keys []application.Key
 	count := map[string]int{}
 	for index, item := range splitList(value) {
 		name, key, found := strings.Cut(item, ":")
-		if !found || !applicationName.MatchString(name) {
-			return nil, fmt.Errorf("%s: item %d must be written name:key, the name with lowercase letters, digits, - and _", applicationKeysVariable, index+1)
+		if !found || !keyName.MatchString(name) {
+			return nil, fmt.Errorf("%s: item %d must be written name:key, the name with lowercase letters, digits, - and _", variable, index+1)
 		}
 		count[name]++
-		if count[name] > maximumKeysPerApplication {
-			return nil, fmt.Errorf("%s: %s has more than %d keys", applicationKeysVariable, name, maximumKeysPerApplication)
+		if count[name] > maximumKeysPerName {
+			return nil, fmt.Errorf("%s: %s has more than %d keys", variable, name, maximumKeysPerName)
 		}
 		keys = append(keys, application.Key{Name: name, Value: key})
 	}
