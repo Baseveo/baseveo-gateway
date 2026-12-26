@@ -22,6 +22,7 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 - `internal/session`: asking auth who holds a session credential, on every request; its answer is never kept
 - `internal/ratelimit`: token bucket per client
 - `internal/cors`: CORS policy
+- `internal/health`: `GET /healthz`, with the version the service was built as; `GET /readyz` comes from baseveo-go's `readiness`
 - `internal/config`: environment variables; `profile.go` lists the services of each profile, which must stay the same as in `baseveo-infra` and `baseveo-cli`
 - `cmd/gateway/main.go`: route declarations and wiring; its tests run the real routes and transport over the loopback
 
@@ -32,4 +33,4 @@ Baseveo's Go gateway, the only publicly exposed service. How it works and how to
 - Never forward an `X-Baseveo-*` header coming from the client: services rely on them to know the caller.
 - A request whose session cannot be checked is answered 503, never forwarded as `anon`.
 - Each route sends the secret of its own service only (`X-Baseveo-Gateway-Secret`), set in `Rewrite` on the outgoing request, so a `Connection` header cannot remove it.
-- Access token signing lives in baseveo-go (`accesstoken`), vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
+- `github.com/baseveo/baseveo-go` (access tokens, error bodies, readiness, request identifiers) is vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
